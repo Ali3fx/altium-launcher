@@ -1,0 +1,74 @@
+--- a/dlls/wininet/http.c	2026-12-07 14:58:40
++++ b/dlls/wininet/http.c	2026-12-07 15:05:31
+@@ -57,6 +57,30 @@
+ #include "wine/exception.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wininet);
++WINE_DECLARE_DEBUG_CHANNEL(httpbody);
++
++/* WINEDEBUG=+httpbody: hex dump of request and reply bodies, to see what a
++ * web service actually answered. Off by default; the dump can hold secrets. */
++static void trace_http_body(const char *what, const void *req, const void *data, DWORD len)
++{
++    static const char hex[] = "0123456789abcdef";
++    const BYTE *p = data;
++    char line[2 * 64 + 1];
++    DWORD i, j, n;
++
++    if (!TRACE_ON(httpbody) || !data) return;
++    for (i = 0; i < len; i += 64)
++    {
++        n = min(64, len - i);
++        for (j = 0; j < n; j++)
++        {
++            line[2 * j] = hex[p[i + j] >> 4];
++            line[2 * j + 1] = hex[p[i + j] & 15];
++        }
++        line[2 * n] = 0;
++        TRACE_(httpbody)("%s %p +%lu: %s\n", what, req, i, line);
++    }
++}
+ 
+ #define HTTP_ADDHDR_FLAG_REQ				0x02000000
+ 
+@@ -3097,6 +3121,8 @@
+         else if(res == WSAEWOULDBLOCK && ret_read)
+             res = ERROR_SUCCESS;
+     }
++
++    if(res == ERROR_SUCCESS) trace_http_body("reply", req, buffer, ret_read);
+ 
+     LeaveCriticalSection( &req->read_section );
+ 
+@@ -3285,6 +3311,7 @@
+         if(req->read_size) {
+             read = min(size, req->read_size);
+             memcpy(buf, req->read_buf + req->read_pos, read);
++            trace_http_body("reply", req, buf, read);
+             req->read_size -= read;
+             req->read_pos += read;
+             req->content_pos += read;
+@@ -3293,6 +3320,7 @@
+         if(read < size && req->req_file && req->req_file->file_handle) {
+             res = read_req_file(req, (BYTE*)buf + read, size - read, &cread, allow_blocking);
+             if(res == ERROR_SUCCESS) {
++                trace_http_body("reply", req, (BYTE*)buf + read, cread);
+                 read += cread;
+                 req->content_pos += cread;
+             }
+@@ -3348,6 +3376,7 @@
+     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_SENDING_REQUEST, NULL, 0);
+ 
+     *written = 0;
++    trace_http_body("request", request, buffer, size);
+     res = NETCON_send(request->netconn, buffer, size, 0, (LPINT)written);
+     if (res == ERROR_SUCCESS)
+         request->bytesWritten += *written;
+@@ -5015,6 +5044,7 @@
+     const WCHAR *appinfo_agent;
+ 
+     TRACE("--> %p\n", request);
++    trace_http_body("request", request, lpOptional, dwOptionalLength);
+ 
+     assert(request->hdr.htype == WH_HHTTPREQ);
+ 

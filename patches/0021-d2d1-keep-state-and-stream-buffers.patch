@@ -1,0 +1,326 @@
+--- a/dlls/d2d1/d2d1_private.h	2026-12-07 17:25:22
++++ b/dlls/d2d1/d2d1_private.h	2026-12-07 17:28:53
+@@ -186,6 +186,18 @@
+     struct d2d_device *device;
+     ID3D11Device1 *d3d_device;
+     ID3DDeviceContextState *d3d_state;
++    /* While this context "owns" the device's immediate context its private state is
++     * left swapped in between draws, see d2d_device_context_enter_state(). */
++    ID3D11DeviceContext1 *d3d_context;
++    ID3DDeviceContextState *d3d_prev_state;
++    /* Vertex and index data of the primitives is appended to two dynamic buffers
++     * instead of creating a pair of buffers for every primitive. */
++    struct
++    {
++        ID3D11Buffer *buffer;
++        unsigned int size, pos;
++    } stream[2];
++    unsigned int stream_offset[2];
+     struct
+     {
+         ID2D1Image *object;
+--- a/dlls/d2d1/device.c	2026-12-07 17:25:22
++++ b/dlls/d2d1/device.c	2026-12-07 17:28:53
+@@ -130,6 +130,125 @@
+     unsigned int draws, glyph_runs;
+ } d2d_stats;
+ 
++/* Stock d2d1 swaps the device's whole context state in and out around every single
++ * primitive, and creates (and destroys) an index and a vertex buffer for each. A
++ * schematic repaint is thousands of primitives, and with a translating Direct3D
++ * implementation underneath each of those steps is expensive: about 10 us per
++ * primitive, 50 ms for a dense sheet.
++ *
++ * Instead the context that last drew keeps its state swapped in until its EndDraw()
++ * or Flush(), until another Direct2D context draws, or until it is destroyed - the
++ * points at which Direct2D on Windows, which batches, touches the device as well.
++ * Primitive data goes into two dynamic buffers that are filled front to back
++ * (D3D11_MAP_WRITE_NO_OVERWRITE) and discarded when full.
++ *
++ * WINE_D2D_NO_BATCHING=1 restores the stock behaviour. */
++static CRITICAL_SECTION d2d_state_cs;
++static CRITICAL_SECTION_DEBUG d2d_state_cs_debug =
++{
++    0, 0, &d2d_state_cs,
++    { &d2d_state_cs_debug.ProcessLocksList, &d2d_state_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": d2d_state_cs") }
++};
++static CRITICAL_SECTION d2d_state_cs = { &d2d_state_cs_debug, -1, 0, 0, 0, 0 };
++static struct d2d_device_context *d2d_state_owner;
++static int d2d_batching = -1;
++
++static BOOL d2d_batching_enabled(void)
++{
++    if (d2d_batching < 0) d2d_batching = !GetEnvironmentVariableW(L"WINE_D2D_NO_BATCHING", NULL, 0);
++    return d2d_batching;
++}
++
++/* d2d_state_cs must be held. */
++static void d2d_device_context_leave_state_locked(struct d2d_device_context *context)
++{
++    ID3D11DeviceContext1_SwapDeviceContextState(context->d3d_context, context->d3d_prev_state, NULL);
++    ID3DDeviceContextState_Release(context->d3d_prev_state);
++    ID3D11DeviceContext1_Release(context->d3d_context);
++    context->d3d_prev_state = NULL;
++    context->d3d_context = NULL;
++    d2d_state_owner = NULL;
++}
++
++/* d2d_state_cs must be held. Returns the immediate context with this context's state active. */
++static ID3D11DeviceContext1 *d2d_device_context_enter_state_locked(struct d2d_device_context *context)
++{
++    if (d2d_state_owner != context)
++    {
++        if (d2d_state_owner) d2d_device_context_leave_state_locked(d2d_state_owner);
++        ID3D11Device1_GetImmediateContext1(context->d3d_device, &context->d3d_context);
++        ID3D11DeviceContext1_SwapDeviceContextState(context->d3d_context, context->d3d_state, &context->d3d_prev_state);
++        d2d_state_owner = context;
++    }
++    return context->d3d_context;
++}
++
++/* Give the device back in the state the application left it in. */
++static void d2d_device_context_leave_state(struct d2d_device_context *context)
++{
++    EnterCriticalSection(&d2d_state_cs);
++    if (d2d_state_owner == context) d2d_device_context_leave_state_locked(context);
++    LeaveCriticalSection(&d2d_state_cs);
++}
++
++/* Stand-in for ID3D11Device1_CreateBuffer() for the data of one primitive. The offset
++ * of the data in the returned buffer is left in stream_offset[] for the draw that follows. */
++static HRESULT d2d_device_context_stream_buffer(struct d2d_device_context *context, const D3D11_BUFFER_DESC *desc,
++        const D3D11_SUBRESOURCE_DATA *data, ID3D11Buffer **buffer)
++{
++    unsigned int i = desc->BindFlags == D3D11_BIND_INDEX_BUFFER ? 0 : 1, pos;
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    ID3D11DeviceContext1 *d3d_context;
++    D3D11_MAP map_type;
++    HRESULT hr;
++
++    context->stream_offset[i] = 0;
++    if (!d2d_batching_enabled() || !context->d3d_state)
++        return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
++
++    if (!context->stream[i].buffer)
++    {
++        D3D11_BUFFER_DESC stream_desc = {0};
++
++        stream_desc.ByteWidth = i ? 0x200000 : 0x80000;
++        stream_desc.Usage = D3D11_USAGE_DYNAMIC;
++        stream_desc.BindFlags = desc->BindFlags;
++        stream_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
++        if (FAILED(ID3D11Device1_CreateBuffer(context->d3d_device, &stream_desc, NULL, &context->stream[i].buffer)))
++            return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
++        context->stream[i].size = stream_desc.ByteWidth;
++        context->stream[i].pos = stream_desc.ByteWidth; /* first use discards */
++    }
++    if (desc->ByteWidth > context->stream[i].size / 4)
++        return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
++
++    pos = (context->stream[i].pos + 15) & ~15u;
++    map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
++    if (pos + desc->ByteWidth > context->stream[i].size)
++    {
++        pos = 0;
++        map_type = D3D11_MAP_WRITE_DISCARD;
++    }
++
++    EnterCriticalSection(&d2d_state_cs);
++    d3d_context = d2d_device_context_enter_state_locked(context);
++    hr = ID3D11DeviceContext1_Map(d3d_context, (ID3D11Resource *)context->stream[i].buffer, 0, map_type, 0, &mapped);
++    if (SUCCEEDED(hr))
++    {
++        memcpy((BYTE *)mapped.pData + pos, data->pSysMem, desc->ByteWidth);
++        ID3D11DeviceContext1_Unmap(d3d_context, (ID3D11Resource *)context->stream[i].buffer, 0);
++    }
++    LeaveCriticalSection(&d2d_state_cs);
++    if (FAILED(hr))
++        return ID3D11Device1_CreateBuffer(context->d3d_device, desc, data, buffer);
++
++    context->stream[i].pos = pos + desc->ByteWidth;
++    context->stream_offset[i] = pos;
++    ID3D11Buffer_AddRef(*buffer = context->stream[i].buffer);
++    return S_OK;
++}
++
+ static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
+         ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
+         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+@@ -155,13 +274,22 @@
+     if (render_target->cs)
+         EnterCriticalSection(render_target->cs);
+ 
+-    ID3D11Device1_GetImmediateContext1(device, &context);
+-    ID3D11DeviceContext1_SwapDeviceContextState(context, render_target->d3d_state, &prev_state);
++    if (d2d_batching_enabled())
++    {
++        EnterCriticalSection(&d2d_state_cs);
++        context = d2d_device_context_enter_state_locked(render_target);
++    }
++    else
++    {
++        ID3D11Device1_GetImmediateContext1(device, &context);
++        ID3D11DeviceContext1_SwapDeviceContextState(context, render_target->d3d_state, &prev_state);
++    }
+ 
+     ID3D11DeviceContext1_IASetInputLayout(context, shape_resources->il);
+     ID3D11DeviceContext1_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+-    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R16_UINT, 0);
+-    offset = 0;
++    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R16_UINT, render_target->stream_offset[0]);
++    offset = render_target->stream_offset[1];
++    render_target->stream_offset[0] = render_target->stream_offset[1] = 0;
+     ID3D11DeviceContext1_IASetVertexBuffers(context, 0, 1, &vb, &vb_stride, &offset);
+     ID3D11DeviceContext1_VSSetConstantBuffers(context, 0, 1, &vs_cb);
+     ID3D11DeviceContext1_VSSetShader(context, shape_resources->vs, NULL, 0);
+@@ -205,9 +333,16 @@
+     else
+         ID3D11DeviceContext1_Draw(context, index_count, 0);
+ 
+-    ID3D11DeviceContext1_SwapDeviceContextState(context, prev_state, NULL);
+-    ID3D11DeviceContext1_Release(context);
+-    ID3DDeviceContextState_Release(prev_state);
++    if (d2d_batching_enabled())
++    {
++        LeaveCriticalSection(&d2d_state_cs);
++    }
++    else
++    {
++        ID3D11DeviceContext1_SwapDeviceContextState(context, prev_state, NULL);
++        ID3D11DeviceContext1_Release(context);
++        ID3DDeviceContextState_Release(prev_state);
++    }
+ 
+     if (render_target->cs)
+         LeaveCriticalSection(render_target->cs);
+@@ -313,6 +448,11 @@
+                 }
+             }
+         }
++        d2d_device_context_leave_state(context);
++        if (context->stream[0].buffer)
++            ID3D11Buffer_Release(context->stream[0].buffer);
++        if (context->stream[1].buffer)
++            ID3D11Buffer_Release(context->stream[1].buffer);
+         if (context->d3d_state)
+             ID3DDeviceContextState_Release(context->d3d_state);
+         if (context->target.object)
+@@ -899,7 +1039,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.faces;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &ib)))
+         {
+             WARN("Failed to create index buffer, hr %#lx.\n", hr);
+             return;
+@@ -909,7 +1049,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.vertices;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
+             ID3D11Buffer_Release(ib);
+@@ -929,7 +1069,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.bezier_faces;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &ib)))
+         {
+             WARN("Failed to create curves index buffer, hr %#lx.\n", hr);
+             return;
+@@ -939,7 +1079,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.beziers;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create curves vertex buffer, hr %#lx.\n", hr);
+             ID3D11Buffer_Release(ib);
+@@ -960,7 +1100,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.arc_faces;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &ib)))
+         {
+             WARN("Failed to create arcs index buffer, hr %#lx.\n", hr);
+             return;
+@@ -970,7 +1110,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->outline.arcs;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create arcs vertex buffer, hr %#lx.\n", hr);
+             ID3D11Buffer_Release(ib);
+@@ -1059,7 +1199,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+         buffer_data.pSysMem = geometry->fill.faces;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &ib)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &ib)))
+         {
+             WARN("Failed to create index buffer, hr %#lx.\n", hr);
+             return;
+@@ -1069,7 +1209,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->fill.vertices;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create vertex buffer, hr %#lx.\n", hr);
+             ID3D11Buffer_Release(ib);
+@@ -1089,7 +1229,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->fill.bezier_vertices;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create curves vertex buffer, hr %#lx.\n", hr);
+             return;
+@@ -1107,7 +1247,7 @@
+         buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+         buffer_data.pSysMem = geometry->fill.arc_vertices;
+ 
+-        if (FAILED(hr = ID3D11Device1_CreateBuffer(render_target->d3d_device, &buffer_desc, &buffer_data, &vb)))
++        if (FAILED(hr = d2d_device_context_stream_buffer(render_target, &buffer_desc, &buffer_data, &vb)))
+         {
+             ERR("Failed to create arc vertex buffer, hr %#lx.\n", hr);
+             return;
+@@ -1813,6 +1953,8 @@
+     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+ 
+     FIXME("iface %p, tag1 %p, tag2 %p stub!\n", iface, tag1, tag2);
++
++    d2d_device_context_leave_state(context);
+ 
+     if (context->ops && context->ops->device_context_present)
+         context->ops->device_context_present(context->outer_unknown);
+@@ -2043,6 +2185,8 @@
+     if (tag2)
+         *tag2 = context->error.tag2;
+ 
++    d2d_device_context_leave_state(context);
++
+     if (context->ops && context->ops->device_context_present)
+     {
+         if (FAILED(hr = context->ops->device_context_present(context->outer_unknown)))
+@@ -3705,6 +3849,9 @@
+ 
+     TRACE("iface %p, mode %d, dc %p.\n", iface, mode, dc);
+ 
++    /* the application is about to draw on the surface by other means */
++    d2d_device_context_leave_state(render_target);
++
+     *dc = NULL;
+ 
+     if (render_target->target.hdc)

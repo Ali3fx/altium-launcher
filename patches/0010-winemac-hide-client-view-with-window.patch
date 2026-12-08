@@ -1,0 +1,47 @@
+winemac: Hide a client surface's view when its window is not visible.
+
+A client surface view (used by Vulkan, OpenGL and Direct3D-on-Metal swap chains) was
+shown on its first present and never hidden again. When the window or an ancestor was
+hidden the view stayed on screen above its siblings. Altium Designer hides inactive
+document tabs by hiding their tab sheet; with DXMT the PCB view then covered the
+schematic, the home page and every other tab.
+
+--- a/dlls/winemac.drv/window.c	2026-12-07 13:58:02
++++ b/dlls/winemac.drv/window.c	2026-12-07 13:58:38
+@@ -1189,9 +1189,27 @@
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+     HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
+     struct macdrv_win_data *data;
++    BOOL current = FALSE;
+     RECT rect;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
++
++    /* The view has to disappear with its window. Nothing hid it when the window, or an
++     * ancestor such as a tab page, was hidden, so a Direct3D view stayed drawn over
++     * whatever was shown in its place: with DXMT, Altium Designer's PCB view covered the
++     * schematic and every other tab once it had been opened. This runs on every window
++     * position change within the top-level window, which includes showing and hiding. */
++    if ((data = get_win_data(hwnd)))
++    {
++        current = data->client_view == surface->cocoa_view;
++        release_win_data(data);
++    }
++    if (current)
++    {
++        BOOL visible = NtUserIsWindowVisible(hwnd);
++        TRACE("hwnd %p view %p %s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden");
++        macdrv_set_view_hidden(surface->cocoa_view, !visible);
++    }
+ 
+     NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
+     NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
+@@ -1214,7 +1232,7 @@
+     if (data->client_view != surface->cocoa_view)
+     {
+         if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
+-        macdrv_set_view_hidden(surface->cocoa_view, FALSE);
++        macdrv_set_view_hidden(surface->cocoa_view, !NtUserIsWindowVisible(surface->client.hwnd));
+         data->client_view = surface->cocoa_view;
+     }
+     release_win_data(data);

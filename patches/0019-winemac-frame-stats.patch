@@ -1,0 +1,61 @@
+--- a/dlls/winemac.drv/d3dmetal_objc.m	2026-12-07 16:39:36
++++ b/dlls/winemac.drv/d3dmetal_objc.m	2026-12-07 16:39:36
+@@ -67,7 +67,57 @@
+             }
+         }
+ 
+-        return [super nextDrawable];
++        /* WINE_MAC_FRAME_STATS=1: one line per second and layer on stderr with the
++         * number of frames the program asked for, the longest gap between two of
++         * them and how long it had to wait for a drawable. A pause of more than
++         * half a second starts a new burst and is not counted as a gap. */
++        {
++            static int enabled = -1;
++            static NSMapTable *stats;
++            static NSLock *lock;
++            struct frame_stats { double start, last, max_gap, wait; int frames; } *st;
++            double t0, t1;
++            id<CAMetalDrawable> drawable;
++
++            if (enabled < 0)
++            {
++                lock = [[NSLock alloc] init];
++                stats = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
++                                                  valueOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
++                                                      capacity:16];
++                enabled = getenv("WINE_MAC_FRAME_STATS") != NULL;
++            }
++            if (!enabled) return [super nextDrawable];
++
++            t0 = CACurrentMediaTime();
++            drawable = [super nextDrawable];
++            t1 = CACurrentMediaTime();
++
++            [lock lock];
++            if (!(st = NSMapGet(stats, self)))
++            {
++                st = calloc(1, sizeof(*st));
++                NSMapInsert(stats, self, st);
++            }
++            if (st->frames && (t0 - st->last > 0.5 || t1 - st->start >= 1.0))
++            {
++                fprintf(stderr, "frame stats: layer %p %.0fx%.0f: %d frames in %.2f s, longest gap %.0f ms, avg wait for drawable %.1f ms\n",
++                        self, self.drawableSize.width, self.drawableSize.height, st->frames,
++                        st->last - st->start, st->max_gap * 1000, st->wait * 1000 / st->frames);
++                st->frames = 0;
++            }
++            if (!st->frames)
++            {
++                st->start = t0;
++                st->max_gap = st->wait = 0;
++            }
++            else if (t0 - st->last > st->max_gap) st->max_gap = t0 - st->last;
++            st->last = t0;
++            st->wait += t1 - t0;
++            st->frames++;
++            [lock unlock];
++            return drawable;
++        }
+     }
+ 
+ @end

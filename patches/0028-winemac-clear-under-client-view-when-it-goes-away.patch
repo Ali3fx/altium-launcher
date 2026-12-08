@@ -1,0 +1,103 @@
+diff -u -r a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h	2026-12-08 12:31:50
++++ b/dlls/winemac.drv/macdrv.h	2026-12-08 12:33:41
+@@ -206,6 +206,7 @@
+     macdrv_metal_device   metal_device;
+     macdrv_metal_view     metal_view;
+     unsigned int          replaces_view : 1;  /* takes over from the window's current view on its first present */
++    unsigned int          shown : 1;          /* the view was on screen at the last update */
+ };
+ 
+ static inline struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client)
+diff -u -r a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+--- a/dlls/winemac.drv/window.c	2026-12-08 12:31:30
++++ b/dlls/winemac.drv/window.c	2026-12-08 12:38:11
+@@ -1254,6 +1254,47 @@
+     if (surface->metal_device) macdrv_release_metal_device(surface->metal_device);
+ }
+ 
++/***********************************************************************
++ *              clear_under_client_view
++ *
++ * A client view (Direct3D, Vulkan, OpenGL) covers its window, so whatever Wine holds
++ * in the window surface underneath is never seen, and nothing keeps it current: the
++ * program draws that area with Direct3D, not GDI. Windows sliding or moving over the
++ * area leave their old pixels there. In Altium Designer the auto-hide panels slide over
++ * the PCB view in 30-pixel steps, and each step left a strip of the panel's title bar.
++ * When the view then disappears (its window or a tab page is hidden, or the swap chain
++ * is released when a document closes) those strips showed until the program repainted.
++ *
++ * So when a shown view goes away, paint its area black in the nearest visible window
++ * and have that window and its children repaint it. Child windows are painted over too:
++ * the area is often taken at once by another Direct3D view that has not drawn its first
++ * frame yet (Altium's next document tab), and the stale strips showed through that one.
++ * Windows above it (siblings of the window or of its ancestors) are left alone.
++ */
++static void clear_under_client_view(HWND hwnd)
++{
++    HWND desktop = NtUserGetDesktopWindow(), target = hwnd;
++    RECT rect;
++    UINT dpi;
++    HDC hdc;
++
++    while (target && target != desktop && !NtUserIsWindowVisible(target))
++        target = NtUserGetAncestor(target, GA_PARENT);
++    if (!target || target == desktop) return;
++
++    dpi = NtUserGetDpiForWindow(target);
++    if (!NtUserGetClientRect(hwnd, &rect, dpi) || IsRectEmpty(&rect)) return;
++    NtUserMapWindowPoints(hwnd, target, (POINT *)&rect, 2, dpi);
++
++    TRACE("hwnd %p: clearing %s in %p\n", hwnd, wine_dbgstr_rect(&rect), target);
++    if ((hdc = NtUserGetDCEx(target, 0, DCX_CACHE | DCX_CLIPSIBLINGS)))
++    {
++        NtGdiPatBlt(hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, BLACKNESS);
++        NtUserReleaseDC(target, hdc);
++    }
++    NtUserRedrawWindow(target, &rect, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++}
++
+ static void macdrv_client_surface_detach(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+@@ -1264,14 +1305,21 @@
+     {
+         struct macdrv_win_data *data;
+ 
++        BOOL was_current = FALSE;
++
+         if ((data = get_win_data(client->hwnd)))
+         {
+             if (data->client_view == surface->cocoa_view)
++            {
+                 data->client_view = NULL;
++                was_current = TRUE;
++            }
+             release_win_data(data);
+         }
+ 
+         macdrv_dispose_view(surface->cocoa_view);
++        if (was_current && surface->shown) clear_under_client_view(client->hwnd);
++        surface->shown = 0;
+     }
+ }
+ 
+@@ -1358,6 +1406,8 @@
+         BOOL visible = NtUserIsWindowVisible(hwnd);
+         TRACE("hwnd %p view %p %s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden");
+         macdrv_set_view_hidden(surface->cocoa_view, !visible);
++        if (surface->shown && !visible) clear_under_client_view(hwnd);
++        surface->shown = visible;
+     }
+ 
+     NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
+@@ -1389,7 +1439,8 @@
+         if (data->client_view && surface->replaces_view) macdrv_set_view_hidden_later(data->client_view, 150);
+         else if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
+         surface->replaces_view = 0;
+-        macdrv_set_view_hidden(surface->cocoa_view, !NtUserIsWindowVisible(surface->client.hwnd));
++        surface->shown = NtUserIsWindowVisible(surface->client.hwnd);
++        macdrv_set_view_hidden(surface->cocoa_view, !surface->shown);
+         data->client_view = surface->cocoa_view;
+     }
+     release_win_data(data);

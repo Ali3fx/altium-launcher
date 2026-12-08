@@ -1,0 +1,14 @@
+--- a/dlls/ntdll/unix/env.c	2026-12-07 15:40:08
++++ b/dlls/ntdll/unix/env.c	2026-12-07 15:40:08
+@@ -1918,6 +1918,11 @@
+ 
+     get_full_path( main_argv[1], curdir, &nt_name );
+     status = load_main_exe( &nt_name, 0, module );
++    /* A program that could not be mapped at its preferred address is loaded all
++     * the same (it gets relocated, as in a child process). Without this it would
++     * be handed to start.exe and run in a second process, and on macOS that
++     * process is not the one the user's app launched: two Dock icons. */
++    if (status == STATUS_IMAGE_NOT_AT_BASE) status = STATUS_SUCCESS;
+     /* fail only if the file contained an explicit path */
+     if (status == STATUS_DLL_NOT_FOUND &&
+         (strpbrk( main_argv[1], "/\\" ) || (main_argv[1][0] && main_argv[1][1] == ':')))

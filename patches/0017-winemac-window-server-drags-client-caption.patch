@@ -1,0 +1,188 @@
+--- a/dlls/winemac.drv/cocoa_app.h	2026-12-07 16:04:58
++++ b/dlls/winemac.drv/cocoa_app.h	2026-12-07 16:05:43
+@@ -98,6 +98,10 @@
+ 
+     NSMutableSet* windowsBeingDragged;
+ 
++    /* a drag of a window by a "title bar" that the program draws itself */
++    NSEvent* lastLeftMouseDownEvent;
++    WineWindow* clientDragWindow;
++
+     // CrossOver Hack 10912: Mac Edit menu
+     NSMutableArray* changedKeyEquivalents;
+ }
+@@ -130,6 +134,8 @@
+     - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed;
+ 
+     - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged;
++    - (BOOL) startClientDragOfWindow:(WineWindow*)window;
++    - (void) pollClientDrag;
+     - (void) windowWillOrderOut:(WineWindow*)window;
+ 
+     - (void) flipRect:(NSRect*)rect;
+--- a/dlls/winemac.drv/cocoa_app.m	2026-12-07 16:04:58
++++ b/dlls/winemac.drv/cocoa_app.m	2026-12-07 16:05:43
+@@ -1417,7 +1417,72 @@
+ 
+         return NO;
+     }
++
++    /* A window without a Mac title bar is dragged by something the program
++       draws in its client area (the program answers "caption" to a hit test).
++       Wine's own loop moves such a window once per mouse message, each move a
++       round trip through the server and back here, which is visibly jerky.
++       Instead let the window server drag it, as it does for a real title bar.
+ 
++       The server keeps the mouse-up to itself, so Wine, which was given the
++       mouse-down, is sent a button release when the button is let go. */
++    - (BOOL) startClientDragOfWindow:(WineWindow*)window
++    {
++        NSEvent* event = lastLeftMouseDownEvent;
++
++        if (clientDragWindow || !event || [event window] != window) return NO;
++        if (!([NSEvent pressedMouseButtons] & 1)) return NO;
++        if (![window isMovable] || ![window respondsToSelector:@selector(performWindowDragWithEvent:)]) return NO;
++
++        clientDragWindow = [window retain];
++        [event retain];
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if ([NSEvent pressedMouseButtons] & 1)
++                [window performWindowDragWithEvent:event];
++            [event release];
++            [self pollClientDrag];
++        });
++        return YES;
++    }
++
++    - (void) pollClientDrag
++    {
++        WineWindow* window = clientDragWindow;
++
++        if (!window) return;
++        if ([NSEvent pressedMouseButtons] & 1)
++        {
++            [self performSelector:@selector(pollClientDrag)
++                       withObject:nil
++                       afterDelay:0.01
++                          inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
++            return;
++        }
++
++        clientDragWindow = nil;
++
++        if (unmatchedMouseDowns & NSEventMaskLeftMouseDown)
++        {
++            macdrv_event* event;
++            CGEventRef cgevent = CGEventCreate(NULL);
++            CGPoint pt = cgpoint_win_from_mac(CGEventGetLocation(cgevent));
++
++            CFRelease(cgevent);
++            unmatchedMouseDowns &= ~NSEventMaskLeftMouseDown;
++
++            event = macdrv_create_event(MOUSE_BUTTON, window);
++            event->mouse_button.button = 0;
++            event->mouse_button.pressed = 0;
++            event->mouse_button.x = floor(pt.x);
++            event->mouse_button.y = floor(pt.y);
++            event->mouse_button.time_ms = [self ticksForEventTime:[[NSProcessInfo processInfo] systemUptime]];
++            [window.queue postEvent:event];
++            macdrv_release_event(event);
++        }
++
++        [window release];
++    }
++
+     - (void) handleWindowDrag:(WineWindow*)window begin:(BOOL)begin
+     {
+         macdrv_event* event;
+@@ -1594,6 +1659,12 @@
+         NSEventType type = [theEvent type];
+         WineWindow* windowBroughtForward = nil;
+         BOOL process = FALSE;
++
++        if (type == NSEventTypeLeftMouseDown)
++        {
++            [lastLeftMouseDownEvent release];
++            lastLeftMouseDownEvent = [theEvent retain];
++        }
+ 
+         if ([window isKindOfClass:[WineWindow class]] &&
+             type == NSEventTypeLeftMouseDown &&
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 16:04:58
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 16:05:43
+@@ -3651,7 +3651,27 @@
+         [window setMacDrvParentWindow:(WineWindow*)parent];
+     });
+ }
++
++
++/***********************************************************************
++ *              macdrv_start_client_window_drag
++ *
++ * Have the window server drag the window with the mouse, for a drag that
++ * began with a left-button press in the window's client area.  Returns
++ * non-zero if the drag was started; zero if it could not be (the button is
++ * already up, the press was not in this window, ...).
++ */
++int macdrv_start_client_window_drag(macdrv_window w)
++{
++    WineWindow* window = (WineWindow*)w;
++    __block int ret;
+ 
++    OnMainThread(^{
++        ret = [[WineApplicationController sharedController] startClientDragOfWindow:window];
++    });
++
++    return ret;
++}
+ 
+ /***********************************************************************
+  *              macdrv_window_set_color_image
+--- a/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 16:04:58
++++ b/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 16:05:43
+@@ -541,6 +541,7 @@
+ extern void macdrv_set_cocoa_parent_window(macdrv_window w, macdrv_window parent);
+ extern void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, CGRect rect, CGRect dirty);
+ extern void macdrv_window_set_shape_image(macdrv_window w, CGImageRef image);
++extern int macdrv_start_client_window_drag(macdrv_window w);
+ extern void macdrv_set_window_shape(macdrv_window w, const CGRect *rects, int count);
+ extern void macdrv_set_window_alpha(macdrv_window w, CGFloat alpha);
+ extern void macdrv_window_use_per_pixel_alpha(macdrv_window w, bool use_per_pixel_alpha);
+--- a/dlls/winemac.drv/window.c	2026-12-07 16:04:58
++++ b/dlls/winemac.drv/window.c	2026-12-07 16:19:05
+@@ -947,7 +947,10 @@
+     HMONITOR mon = 0;
+     MONITORINFO info;
+ 
+-    if ((style & (WS_MINIMIZE | WS_MAXIMIZE)) || !IsWindowVisible(hwnd)) return -1;
++    /* not IsWindowVisible(): in this Unix library that name resolves to the
++       HIToolbox function for Carbon windows, which made every move bail out
++       here and fall back to the generic loop */
++    if ((style & (WS_MINIMIZE | WS_MAXIMIZE)) || !NtUserIsWindowVisible(hwnd)) return -1;
+     if (hittest && hittest != HTCAPTION) return -1;
+ 
+     capturePoint.x = (short)LOWORD(dwPoint);
+@@ -955,6 +958,23 @@
+     NtUserClipCursor(NULL);
+ 
+     TRACE("hwnd %p hittest %d, pos %d,%d\n", hwnd, hittest, capturePoint.x, capturePoint.y);
++
++    /* A move started with the mouse: let the Mac window server drag the window.
++       It reports the new positions as the window moves (and, where the system
++       posts drag notifications, the begin and end of the move).  The loop below
++       remains for keyboard moves and when the hand-over is not possible. */
++    if (hittest == HTCAPTION && !getenv("WINE_MAC_NO_NATIVE_WINDOW_DRAG"))
++    {
++        struct macdrv_win_data *data = get_win_data(hwnd);
++        macdrv_window cocoa_window = data ? data->cocoa_window : NULL;
++
++        release_win_data(data);
++        if (cocoa_window && macdrv_start_client_window_drag(cocoa_window))
++        {
++            TRACE("hwnd %p: window server drags the window\n", hwnd);
++            return 0;
++        }
++    }
+ 
+     origRect.left = origRect.right = origRect.top = origRect.bottom = 0;
+     if (NtUserAdjustWindowRect(&origRect, style, FALSE, NtUserGetWindowLongW(hwnd, GWL_EXSTYLE), dpi))

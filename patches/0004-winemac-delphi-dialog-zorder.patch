@@ -1,0 +1,55 @@
+winemac: Keep dialogs of Delphi programs in front of the main form.
+
+1. Don't make a zero-size owner (Delphi's hidden TApplication window) the Cocoa
+   parent of the windows it owns. Cocoa child windows follow their parent in
+   z-order, so ordering that owner below the main form hid every modal dialog.
+2. When Cocoa brings a disabled window forward on a click, restore Wine's order
+   instead of adopting Cocoa's: Windows does not raise a disabled window.
+
+Altium Designer: error dialogs flashed and vanished behind the main window,
+which then swallowed all clicks.
+
+--- a/dlls/winemac.drv/window.c	2026-12-07 12:33:52
++++ b/dlls/winemac.drv/window.c	2026-12-07 12:33:52
+@@ -283,6 +283,19 @@
+     owner = NtUserGetWindowRelative(data->hwnd, GW_OWNER);
+     if (owner)
+         owner = NtUserGetAncestor(owner, GA_ROOT);
++    if (owner)
++    {
++        /* An owner with no area is no use as a Cocoa parent. Delphi programs have a
++         * hidden zero-size TApplication window that owns every dialog and popup.
++         * Cocoa keeps child windows glued just above their parent, so when the
++         * program orders that owner below its main form (as the VCL does while a
++         * modal dialog is up) the dialog is dragged behind the main form with it.
++         * Leave such windows unparented; Wine's own z-order then places them. */
++        RECT owner_rect;
++        if (NtUserGetWindowRect(owner, &owner_rect, NtUserGetWinMonitorDpi(owner, MDT_DEFAULT)) &&
++            (owner_rect.right <= owner_rect.left || owner_rect.bottom <= owner_rect.top))
++            owner = NULL;
++    }
+     owner_win = macdrv_get_cocoa_window(owner, TRUE);
+     macdrv_set_cocoa_parent_window(data->cocoa_window, owner_win);
+ 
+@@ -1985,6 +1998,21 @@
+ void macdrv_window_brought_forward(HWND hwnd)
+ {
+     TRACE("win %p\n", hwnd);
++
++    /* Clicking a disabled window (its program has a modal dialog up) does not
++     * raise it on Windows. Cocoa has already brought it forward; rather than
++     * follow Cocoa, put it back where Wine has it, below that dialog. */
++    if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED)
++    {
++        struct macdrv_win_data *data = get_win_data(hwnd);
++        if (data)
++        {
++            if (data->cocoa_window && data->on_screen) show_window(data);
++            release_win_data(data);
++        }
++        return;
++    }
++
+     NtUserSetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+ }
+ 

@@ -1,0 +1,211 @@
+diff -u -r a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c	2026-12-07 18:10:37
++++ b/dlls/win32u/message.c	2026-12-07 18:10:37
+@@ -2620,6 +2620,7 @@
+         HWND orig = msg->hwnd;
+ 
+         msg->hwnd = window_from_point( msg->hwnd, msg->pt, &hittest, TRUE );
++        if (!msg->hwnd && window_hidden_frame_hittest( orig, msg->pt, &hittest )) msg->hwnd = orig;
+         if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
+         {
+             HWND next = get_window_relative( orig, GW_HWNDNEXT );
+diff -u -r a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h	2026-12-07 18:10:37
++++ b/dlls/win32u/win32u_private.h	2026-12-07 18:10:37
+@@ -301,6 +301,7 @@
+ extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
+ extern void update_window_state( HWND hwnd );
+ extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
++extern BOOL window_hidden_frame_hittest( HWND hwnd, POINT pt, INT *hittest );
+ extern HWND get_shell_window(void);
+ extern HWND get_progman_window(void);
+ extern HWND get_taskman_window(void);
+diff -u -r a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c	2026-12-07 18:10:37
++++ b/dlls/win32u/window.c	2026-12-07 18:10:37
+@@ -2905,6 +2905,40 @@
+ }
+ 
+ /*******************************************************************
++ *           window_hidden_frame_hittest
++ *
++ * The part of a top-level window's frame that lies outside its visible rect
++ * is where the host draws its own decorations, and the server does not count
++ * it as part of the window.  A driver whose host has no decoration for some
++ * kind of frame (say, a sizing frame without a title bar) may still report a
++ * pointer position there for the window, to give the user access to that
++ * frame.  Tell where on the frame the point is.
++ */
++BOOL window_hidden_frame_hittest( HWND hwnd, POINT pt, INT *hittest )
++{
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    struct window_rects rects;
++    UINT dpi, raw_dpi;
++    INT res;
++
++    if (!is_current_thread_window( hwnd )) return FALSE;
++    if (!(style & WS_VISIBLE) || (style & (WS_DISABLED | WS_MINIMIZE))) return FALSE;
++    if ((style & (WS_POPUP | WS_CHILD)) == WS_CHILD) return FALSE;
++
++    if (!(dpi = get_thread_dpi())) dpi = get_win_monitor_dpi( hwnd, &raw_dpi );
++    if (!get_window_rects( hwnd, COORDS_SCREEN, &rects, dpi )) return FALSE;
++    if (!PtInRect( &rects.window, pt ) || PtInRect( &rects.visible, pt )) return FALSE;
++
++    pt = map_dpi_point( pt, dpi, get_dpi_for_window( hwnd ));
++    res = send_message( hwnd, WM_NCHITTEST, 0, MAKELPARAM( pt.x, pt.y ));
++    if (res == HTTRANSPARENT || res == HTNOWHERE) return FALSE;
++
++    TRACE( "hwnd %p (%d,%d) is on the hidden frame, hittest %d\n", hwnd, (int)pt.x, (int)pt.y, res );
++    *hittest = res;
++    return TRUE;
++}
++
++/*******************************************************************
+  *           NtUserWindowFromPoint (win32u.@)
+  */
+ HWND WINAPI NtUserWindowFromPoint( LONG x, LONG y )
+diff -u -r a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h	2026-12-07 18:10:37
++++ b/dlls/winemac.drv/macdrv.h	2026-12-07 18:10:37
+@@ -246,6 +246,7 @@
+ extern BOOL query_resize_start(HWND hwnd);
+ extern BOOL query_min_max_info(HWND hwnd);
+ 
++extern BOOL macdrv_resize_frame_point(HWND hwnd, int *x, int *y);
+ extern void macdrv_mouse_button(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_mouse_moved(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_mouse_scroll(HWND hwnd, const macdrv_event *event);
+diff -u -r a/dlls/winemac.drv/mouse.c b/dlls/winemac.drv/mouse.c
+--- a/dlls/winemac.drv/mouse.c	2026-12-07 18:10:37
++++ b/dlls/winemac.drv/mouse.c	2026-12-07 18:10:37
+@@ -857,6 +857,7 @@
+ {
+     UINT flags = 0;
+     WORD data = 0;
++    int x, y;
+ 
+     TRACE("win %p button %d %s at (%d,%d) time %lu (%lu ticks ago)\n", hwnd, event->mouse_button.button,
+           (event->mouse_button.pressed ? "pressed" : "released"),
+@@ -890,9 +891,15 @@
+         }
+     }
+ 
++    x = event->mouse_button.x;
++    y = event->mouse_button.y;
++    /* a left click on the stand-in for a hidden sizing frame; see macdrv_resize_frame_point() */
++    if (event->mouse_button.pressed && !event->mouse_button.button && !macdrv_thread_data()->capture_window &&
++        macdrv_resize_frame_point(hwnd, &x, &y))
++        TRACE("on the hidden sizing frame, reporting (%d,%d)\n", x, y);
++
+     send_mouse_input(hwnd, event->window, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+-                     event->mouse_button.x, event->mouse_button.y,
+-                     data, FALSE, event->mouse_button.time_ms);
++                     x, y, data, FALSE, event->mouse_button.time_ms);
+ }
+ 
+ 
+@@ -904,6 +911,7 @@
+ void macdrv_mouse_moved(HWND hwnd, const macdrv_event *event)
+ {
+     UINT flags = MOUSEEVENTF_MOVE;
++    int x = event->mouse_moved.x, y = event->mouse_moved.y;
+ 
+     TRACE("win %p/%p %s (%d,%d) drag %d time %lu (%lu ticks ago)\n", hwnd, event->window,
+           (event->type == MOUSE_MOVED_RELATIVE) ? "relative" : "absolute",
+@@ -911,9 +919,14 @@
+           event->mouse_moved.time_ms, (NtGetTickCount() - event->mouse_moved.time_ms));
+ 
+     if (event->type == MOUSE_MOVED_ABSOLUTE)
++    {
+         flags |= MOUSEEVENTF_ABSOLUTE;
++        /* hovering over the stand-in for a hidden sizing frame; see macdrv_resize_frame_point() */
++        if (!event->mouse_moved.drag && !macdrv_thread_data()->capture_window)
++            macdrv_resize_frame_point(hwnd, &x, &y);
++    }
+ 
+-    send_mouse_input(hwnd, event->window, flags, event->mouse_moved.x, event->mouse_moved.y,
++    send_mouse_input(hwnd, event->window, flags, x, y,
+                      0, event->mouse_moved.drag, event->mouse_moved.time_ms);
+ }
+ 
+diff -u -r a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+--- a/dlls/winemac.drv/window.c	2026-12-07 18:10:37
++++ b/dlls/winemac.drv/window.c	2026-12-07 18:10:37
+@@ -927,6 +927,77 @@
+ 
+ 
+ /***********************************************************************
++ *              macdrv_resize_frame_point
++ *
++ * A window with a sizing frame but no title bar gets no decorations from the
++ * host, yet its frame is left out of the Cocoa window all the same (see
++ * macdrv_GetWindowStyleMasks) and Cocoa does not let the user resize a
++ * borderless window.  So there is no place where the pointer could be on the
++ * frame, and such a window cannot be resized at all.
++ *
++ * Make a thin band along the inside of the Cocoa window's edges stand in for
++ * the hidden frame: a pointer position in that band is reported as the
++ * nearest frame pixel.  Hit testing, the resize cursors and the size loop
++ * then work the way they do for any other window.
++ *
++ * Returns TRUE if the point was changed.
++ */
++BOOL macdrv_resize_frame_point(HWND hwnd, int *x, int *y)
++{
++    static int disabled = -1;
++    struct macdrv_window_features wf;
++    struct macdrv_win_data *data;
++    RECT window, visible;
++    DWORD style, ex_style;
++    int band_x, band_y;
++    BOOL ret = FALSE;
++
++    if (disabled < 0) disabled = getenv("WINE_MAC_NO_EDGE_RESIZE") != NULL;
++    if (disabled) return FALSE;
++
++    style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
++    ex_style = NtUserGetWindowLongW(hwnd, GWL_EXSTYLE);
++    if (!(style & WS_THICKFRAME) || (style & (WS_MINIMIZE | WS_MAXIMIZE | WS_DISABLED))) return FALSE;
++
++    if (!(data = get_win_data(hwnd))) return FALSE;
++    window = data->rects.window;
++    visible = data->rects.visible;
++    wf = get_cocoa_window_features(data, style, ex_style);
++    release_win_data(data);
++
++    if (!wf.resizable || wf.title_bar) return FALSE;
++    if (*x < visible.left || *x >= visible.right || *y < visible.top || *y >= visible.bottom) return FALSE;
++
++    /* 3 points, but never more than a quarter of the window */
++    band_x = band_y = retina_on ? 6 : 3;
++    band_x = min(band_x, (visible.right - visible.left) / 4);
++    band_y = min(band_y, (visible.bottom - visible.top) / 4);
++
++    if (window.left < visible.left && *x < visible.left + band_x)
++    {
++        *x = visible.left - 1;
++        ret = TRUE;
++    }
++    else if (window.right > visible.right && *x >= visible.right - band_x)
++    {
++        *x = visible.right;
++        ret = TRUE;
++    }
++    if (window.top < visible.top && *y < visible.top + band_y)
++    {
++        *y = visible.top - 1;
++        ret = TRUE;
++    }
++    else if (window.bottom > visible.bottom && *y >= visible.bottom - band_y)
++    {
++        *y = visible.bottom;
++        ret = TRUE;
++    }
++    return ret;
++}
++
++
++/***********************************************************************
+  *              move_window
+  *
+  * Based on user32's WINPOS_SysCommandSizeMove() specialized just for

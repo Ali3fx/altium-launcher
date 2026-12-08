@@ -1,0 +1,104 @@
+ntdll: Fix Delphi's %gs stack-bound helpers when a module is loaded.
+
+Delphi code reads the thread's stack base with 'movabs rax, gs:[8]; ret'.
+On macOS %gs is not the TEB, so the helper returns garbage. Altium Designer's
+exception hook (RT_ExceptionHandling) copies the stack up to that address and
+crashes X2.exe on the first exception during startup. Rewrite the helper to
+read the value through the TEB self pointer at gs:0x30.
+
+--- a/dlls/ntdll/loader.c	2026-12-07 11:07:35
++++ b/dlls/ntdll/loader.c	2026-12-07 11:07:58
+@@ -2268,6 +2268,84 @@
+ 
+ #if defined(__i386__) || defined(__x86_64__)
+ static void apply_binary_patches( WINE_MODREF* wm );
++#endif
++
++#ifdef __x86_64__
++/***********************************************************************
++ *           patch_delphi_stack_bound_helpers
++ *
++ * Delphi programs read the current thread's stack bounds with a tiny helper:
++ *
++ *     movabs rax, gs:[0x8]        (gs:[0x10] for the stack limit)
++ *     ret
++ *
++ * On macOS %gs belongs to the system. Only the TEB self pointer (gs:0x30) and
++ * a few other slots are mirrored there, so the helper returns garbage. Altium
++ * Designer ships about 180 modules containing it; its exception hook then
++ * copies "the stack" up to that bogus address and takes the process down on
++ * the first exception.
++ *
++ * Rewrite the helper to go through the self pointer, which is equivalent on
++ * every platform:
++ *
++ *     mov rax, gs:[0x30]
++ *     mov rax, [rax + 0x8]        (or 0x10)
++ *     ret
++ *
++ * The new code is two bytes longer and uses the int3 padding after the ret.
++ */
++static void patch_delphi_stack_bound_helpers( WINE_MODREF *wm )
++{
++    static const BYTE tail[] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* rest of the 64-bit offset */
++                                 0xc3,                                     /* ret */
++                                 0xcc, 0xcc };                             /* int3 padding */
++    BYTE *base = wm->ldr.DllBase;
++    IMAGE_NT_HEADERS *nt = RtlImageNtHeader( wm->ldr.DllBase );
++    IMAGE_SECTION_HEADER *sec;
++    unsigned int i, count = 0;
++    BOOL delphi = FALSE;
++
++    if (!nt) return;
++    sec = IMAGE_FIRST_SECTION( nt );
++
++    /* Sections only Delphi's linker emits; avoids scanning every other module. */
++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++        if (!memcmp( sec[i].Name, ".didata", 8 ) || !memcmp( sec[i].Name, ".itext", 7 )) delphi = TRUE;
++    if (!delphi) return;
++
++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++    {
++        BYTE *p, *end;
++
++        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
++        if (sec[i].Misc.VirtualSize < 4 + sizeof(tail)) continue;
++        p = base + sec[i].VirtualAddress;
++        end = p + sec[i].Misc.VirtualSize - (4 + sizeof(tail));
++
++        for ( ; p <= end; p++)
++        {
++            BYTE patch[] = { 0x65, 0x48, 0x8b, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00, /* mov rax, gs:[0x30] */
++                             0x48, 0x8b, 0x40, 0x00,                               /* mov rax, [rax + off] */
++                             0xc3 };                                               /* ret */
++            void *addr = p;
++            SIZE_T size = sizeof(patch);
++            ULONG old_prot;
++
++            if (p[0] != 0x65 || p[1] != 0x48 || p[2] != 0xa1) continue;  /* movabs rax, gs:[imm64] */
++            if (p[3] != 0x08 && p[3] != 0x10) continue;                  /* StackBase or StackLimit */
++            if (memcmp( p + 4, tail, sizeof(tail) )) continue;  /* sizeof(patch) == 4 + sizeof(tail) */
++
++            patch[12] = p[3];
++            if (NtProtectVirtualMemory( NtCurrentProcess(), &addr, &size, PAGE_EXECUTE_READWRITE, &old_prot ))
++                continue;
++            memcpy( p, patch, sizeof(patch) );
++            NtProtectVirtualMemory( NtCurrentProcess(), &addr, &size, old_prot, &old_prot );
++            count++;
++            p += sizeof(patch) - 1;
++        }
++    }
++    if (count) TRACE( "patched %u %%gs stack bound helper(s) in %s\n", count, debugstr_w(wm->ldr.BaseDllName.Buffer) );
++}
+ #endif
+ #ifdef __x86_64__
+ static void apply_fuzzy_binary_patches( WINE_MODREF* wm );
+@@ -2374,6 +2452,8 @@
+ #if defined(__x86_64__)
+     if (!wcscmp( wm->ldr.BaseDllName.Buffer, L"cohtml_Unity3DPlugin.dll" ))
+         apply_fuzzy_binary_patches( wm );
++
++    if (!is_builtin) patch_delphi_stack_bound_helpers( wm );
+ #endif
+ 
+     wm->ldr.LoadCount = 1;

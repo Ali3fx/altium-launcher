@@ -1,0 +1,10 @@
+# build outputs
+*.exe
+*.dll
+*.o
+spacemouse/build/
+packaging/build/
+__pycache__/
+.DS_Store
+# never commit Wine logs: traced runs can hold licence-server session data
+*.log

@@ -1,0 +1,29 @@
+d2d1: Create a DXGI surface render target even if the surface is not GDI compatible.
+
+With DXMT providing Direct3D 11, the back buffer of a swap chain created with
+DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE lacks D3D11_RESOURCE_MISC_GDI_COMPATIBLE, so
+CreateDxgiSurfaceRenderTarget() with D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE failed
+with E_INVALIDARG. Altium Designer's schematic editor asks for that usage and
+showed a black view. Drop the GDI option when the surface cannot provide it.
+
+--- a/dlls/d2d1/device.c	2026-12-07 13:28:09
++++ b/dlls/d2d1/device.c	2026-12-07 13:28:09
+@@ -4344,7 +4344,17 @@
+         bitmap_desc.pixelFormat = desc->pixelFormat;
+         bitmap_desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+         if (desc->usage & D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE)
+-            bitmap_desc.bitmapOptions |= D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE;
++        {
++            /* DXMT does not mark the back buffer of a GDI-compatible swap chain with
++             * D3D11_RESOURCE_MISC_GDI_COMPATIBLE, and the bitmap would be refused with
++             * E_INVALIDARG. Create the target without GDI interop instead, so that a
++             * program which asks for it but never calls GetDC() still gets a target
++             * (Altium Designer's schematic editor: black view otherwise). */
++            if (d2d_get_bitmap_options_for_surface(surface) & D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE)
++                bitmap_desc.bitmapOptions |= D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE;
++            else
++                WARN("Surface is not GDI compatible, ignoring D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE.\n");
++        }
+         bitmap_desc.colorContext = NULL;
+ 
+         if (FAILED(hr = ID2D1DeviceContext6_CreateBitmapFromDxgiSurface(&object->ID2D1DeviceContext6_iface,

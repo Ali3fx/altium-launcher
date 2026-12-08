@@ -1,0 +1,294 @@
+diff -u -r a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+--- a/dlls/winemac.drv/cocoa_app.h	2026-12-08 12:05:22
++++ b/dlls/winemac.drv/cocoa_app.h	2026-12-08 12:33:41
+@@ -100,6 +100,7 @@
+ 
+     /* a drag of a window by a "title bar" that the program draws itself */
+     NSEvent* lastLeftMouseDownEvent;
++    NSInteger testMouseWindowNumber;
+     WineWindow* clientDragWindow;
+ 
+     // CrossOver Hack 10912: Mac Edit menu
+diff -u -r a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+--- a/dlls/winemac.drv/cocoa_app.m	2026-12-08 12:05:22
++++ b/dlls/winemac.drv/cocoa_app.m	2026-12-08 12:33:41
+@@ -18,6 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#import <QuartzCore/QuartzCore.h>
+ #import "cocoa_app.h"
+ #import "cocoa_cursorclipping.h"
+ #import "cocoa_event.h"
+@@ -206,10 +207,241 @@
+ 
+             keyboardType = LMGetKbdType();
+ 
++            if (getenv("WINE_MAC_TEST_MOUSE"))
++            {
++                dispatch_async(dispatch_get_main_queue(), ^{
++                    [NSTimer scheduledTimerWithTimeInterval:0.25
++                                                     target:self
++                                                   selector:@selector(testMousePoll:)
++                                                   userInfo:nil
++                                                    repeats:YES];
++                });
++            }
++
+             if ([NSApp isActive])
+                 [self applicationDidBecomeActive:nil];
+         }
+         return self;
++    }
++
++    /* Test aid, off unless WINE_MAC_TEST_MOUSE names a file.  Whenever that file
++       appears it is read and removed, and each of its lines
++
++           <milliseconds to wait> move|down|drag|up <x> <y>
++
++       (a position in Mac points from the top left of the primary screen) is fed
++       to this process as the corresponding mouse event, the way an event from
++       the window server would be.  The real pointer is not touched and nothing
++       reaches other programs.  It makes pointer handling testable by script. */
++    /* "snap <file.png> -": write what each of our visible windows shows, as Wine and
++       Core Animation have it (layer contents and sublayers; Metal content comes out
++       empty), to <file>-<window number>.png.  Lets a script see the screen without
++       screen-recording permission. */
++    /* Layers that hold Metal content or a clip mask, as a snapshot cannot show them. */
++    - (void) testDescribeLayers:(CALayer*)layer depth:(int)depth
++    {
++        CALayer* sublayer;
++
++        if ([layer isKindOfClass:[CAMetalLayer class]] || layer.mask)
++        {
++            CGRect frame = [layer convertRect:layer.bounds toLayer:nil];
++            NSString* mask = @"none";
++            if ([layer.mask isKindOfClass:[CAShapeLayer class]])
++                mask = NSStringFromRect(NSRectFromCGRect(CGPathGetBoundingBox(((CAShapeLayer*)layer.mask).path)));
++            fprintf(stderr, "test snapshot:   %*slayer %p %s frame %s hidden %d mask %s\n", depth * 2, "", layer,
++                    [NSStringFromClass([layer class]) UTF8String], [NSStringFromRect(NSRectFromCGRect(frame)) UTF8String],
++                    layer.hidden, [mask UTF8String]);
++        }
++        for (sublayer in [layer.sublayers copy])
++            [self testDescribeLayers:sublayer depth:depth + 1];
++    }
++
++    - (void) testSnapshot:(NSString*)path
++    {
++        NSNumber* number;
++
++        for (number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
++        {
++            NSWindow* window = [NSApp windowWithWindowNumber:[number integerValue]];
++            NSView* view = [[window contentView] superview] ? [[window contentView] superview] : [window contentView];
++            CALayer* layer = [view layer];
++            CGFloat scale = [window backingScaleFactor];
++            size_t width = view.bounds.size.width * scale, height = view.bounds.size.height * scale;
++            CGColorSpaceRef space;
++            CGContextRef context;
++            CGImageRef image;
++            NSString* file;
++
++            if (!window || !layer || !width || !height) continue;
++            space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++            context = CGBitmapContextCreate(NULL, width, height, 8, 0, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++            CGColorSpaceRelease(space);
++            if (!context) continue;
++            if ([layer isGeometryFlipped])
++            {
++                CGContextTranslateCTM(context, 0, height);
++                CGContextScaleCTM(context, 1, -1);
++            }
++            CGContextScaleCTM(context, scale, scale);
++            [layer renderInContext:context];
++            image = CGBitmapContextCreateImage(context);
++            CGContextRelease(context);
++            file = [NSString stringWithFormat:@"%@-%ld.png", [path stringByDeletingPathExtension], (long)[number integerValue]];
++            if (image)
++            {
++                NSBitmapImageRep* rep = [[[NSBitmapImageRep alloc] initWithCGImage:image] autorelease];
++                [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file atomically:YES];
++                CGImageRelease(image);
++            }
++            fprintf(stderr, "test snapshot: window %ld frame %s -> %s\n", (long)[number integerValue],
++                    [NSStringFromRect([window frame]) UTF8String], [file UTF8String]);
++            [self testDescribeLayers:layer depth:0];
++        }
++    }
++
++    /* "key <Mac key code> <modifiers>": press and release one key in the key window;
++       modifiers 1 = control, 2 = shift, 4 = option, 8 = command (pressed around it). */
++    - (void) testKey:(int)code modifiers:(int)mods
++    {
++        static const struct { int bit; unsigned short code; NSEventModifierFlags flag; } modifier_keys[] = {
++            { 1, 59, NSEventModifierFlagControl }, { 2, 56, NSEventModifierFlagShift },
++            { 4, 58, NSEventModifierFlagOption }, { 8, 55, NSEventModifierFlagCommand },
++        };
++        NSWindow* window = [NSApp keyWindow] ? [NSApp keyWindow] : [NSApp mainWindow];
++        NSEventModifierFlags flags = 0;
++        NSInteger number = window ? [window windowNumber] : 0;
++        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
++        unsigned int i;
++        NSEvent* event;
++
++#define TEST_KEY_EVENT(type_, code_, flags_) \
++        [NSEvent keyEventWithType:type_ location:NSZeroPoint modifierFlags:flags_ timestamp:now \
++                     windowNumber:number context:nil characters:@"" charactersIgnoringModifiers:@"" \
++                        isARepeat:NO keyCode:code_]
++
++        for (i = 0; i < sizeof(modifier_keys) / sizeof(modifier_keys[0]); i++)
++            if (mods & modifier_keys[i].bit)
++            {
++                flags |= modifier_keys[i].flag;
++                if ((event = TEST_KEY_EVENT(NSEventTypeFlagsChanged, modifier_keys[i].code, flags))) [NSApp sendEvent:event];
++            }
++        if ((event = TEST_KEY_EVENT(NSEventTypeKeyDown, code, flags))) [NSApp sendEvent:event];
++        if ((event = TEST_KEY_EVENT(NSEventTypeKeyUp, code, flags))) [NSApp sendEvent:event];
++        for (i = 0; i < sizeof(modifier_keys) / sizeof(modifier_keys[0]); i++)
++            if (mods & modifier_keys[i].bit)
++            {
++                flags &= ~modifier_keys[i].flag;
++                if ((event = TEST_KEY_EVENT(NSEventTypeFlagsChanged, modifier_keys[i].code, flags))) [NSApp sendEvent:event];
++            }
++#undef TEST_KEY_EVENT
++        if (getenv("WINE_MAC_TEST_MOUSE_LOG"))
++            fprintf(stderr, "test key: code %d modifiers %d window %ld\n", code, mods, (long)number);
++    }
++
++    - (void) testMouseStep:(NSArray*)step
++    {
++        NSString* kind = [step objectAtIndex:1];
++
++        if ([kind isEqualToString:@"snap"])
++        {
++            [self testSnapshot:[step objectAtIndex:2]];
++            return;
++        }
++        if ([kind isEqualToString:@"key"])
++        {
++            [self testKey:[[step objectAtIndex:2] intValue] modifiers:[[step objectAtIndex:3] intValue]];
++            return;
++        }
++        [self testMouseEvent:step];
++    }
++
++    - (void) testMouseEvent:(NSArray*)step
++    {
++        NSString* kind = [step objectAtIndex:1];
++        NSPoint point = NSMakePoint([[step objectAtIndex:2] doubleValue], [[step objectAtIndex:3] doubleValue]);
++        NSEventType type = NSEventTypeMouseMoved;
++        NSWindow* window;
++        NSEvent* event;
++
++        point = [self flippedMouseLocation:point];
++        if ([kind isEqualToString:@"down"]) type = NSEventTypeLeftMouseDown;
++        else if ([kind isEqualToString:@"drag"]) type = NSEventTypeLeftMouseDragged;
++        else if ([kind isEqualToString:@"up"]) type = NSEventTypeLeftMouseUp;
++        else if ([kind isEqualToString:@"rdown"]) type = NSEventTypeRightMouseDown;
++        else if ([kind isEqualToString:@"rup"]) type = NSEventTypeRightMouseUp;
++
++        /* The frontmost of *our* windows at the point: other programs' windows may cover
++           ours on a desktop that is in use, and the events never reach them anyway. */
++        if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown || type == NSEventTypeMouseMoved)
++        {
++            NSNumber* number;
++
++            testMouseWindowNumber = 0;
++            /* all Spaces: a full-screen window lives in a Space of its own */
++            for (number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
++            {
++                NSWindow* candidate = [NSApp windowWithWindowNumber:[number integerValue]];
++                if (candidate && [candidate isVisible] && NSPointInRect(point, [candidate frame]))
++                {
++                    testMouseWindowNumber = [number integerValue];
++                    break;
++                }
++            }
++            if (!testMouseWindowNumber && getenv("WINE_MAC_TEST_MOUSE_LOG"))
++                for (number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
++                {
++                    NSWindow* candidate = [NSApp windowWithWindowNumber:[number integerValue]];
++                    fprintf(stderr, "test mouse: no window at %g,%g; window %ld frame %s visible %d\n", point.x, point.y,
++                            (long)[number integerValue], [NSStringFromRect([candidate frame]) UTF8String], [candidate isVisible]);
++                }
++        }
++        window = [NSApp windowWithWindowNumber:testMouseWindowNumber];
++
++        event = [NSEvent mouseEventWithType:type
++                                   location:window ? [window convertPointFromScreen:point] : point
++                              modifierFlags:0
++                                  timestamp:[[NSProcessInfo processInfo] systemUptime]
++                               windowNumber:window ? [window windowNumber] : 0
++                                    context:nil
++                                eventNumber:0
++                                 clickCount:1
++                                   pressure:(type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeMouseMoved) ? 0 : 1];
++        if (getenv("WINE_MAC_TEST_MOUSE_LOG"))
++        {
++            CGEventRef cg = [event CGEvent];
++            CGPoint where = cg ? CGEventGetLocation(cg) : CGPointMake(-1, -1);
++            fprintf(stderr, "test mouse: %s window %ld (%s) event %p at %g,%g\n", [kind UTF8String],
++                    (long)testMouseWindowNumber, [NSStringFromClass([window class]) UTF8String], event, where.x, where.y);
++        }
++        if (event) [NSApp sendEvent:event];
++    }
++
++    - (void) testMousePoll:(NSTimer*)timer
++    {
++        NSString* path = [NSString stringWithUTF8String:getenv("WINE_MAC_TEST_MOUSE")];
++        NSString* script = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
++        NSString* line;
++        double when = 0;
++
++        if (!script) return;
++        /* Every Wine process started with the variable polls the same file; leave it to
++           one that has a window on screen (services and helpers have none). */
++        if (![[NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces] count]) return;
++        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
++
++        /* the events only count where one of our windows is frontmost */
++        [NSApp activateIgnoringOtherApps:YES];
++
++        for (line in [script componentsSeparatedByString:@"\n"])
++        {
++            NSArray* step = [[line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
++                                componentsSeparatedByString:@" "];
++            if ([step count] != 4) continue;
++            when += [[step objectAtIndex:0] doubleValue] / 1000;
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(when * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++                [self testMouseStep:step];
++            });
++        }
+     }
+ 
+     - (void) dealloc
+diff -u -r a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-08 12:33:41
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-08 12:33:41
+@@ -4043,6 +4043,10 @@
+     WineContentView* view = (WineContentView*)v;
+     CGRect *copy = NULL;
+ 
++    static int log_masks = -1;
++    double asked = [[NSProcessInfo processInfo] systemUptime] * 1000;
++
++    if (log_masks < 0) log_masks = getenv("WINE_MAC_TEST_MOUSE_LOG") != NULL;
+     if (count > 0)
+     {
+         if (!(copy = malloc(count * sizeof(*copy)))) return;
+@@ -4050,6 +4054,15 @@
+     }
+ 
+     OnMainThreadAsync(^{
++        if (log_masks)
++        {
++            CGRect box = CGRectNull;
++            int i;
++            for (i = 0; i < count; i++) box = CGRectUnion(box, copy[i]);
++            fprintf(stderr, "test mask: view %p asked %.0f applied %.0f count %d box %s\n", view, asked,
++                    [[NSProcessInfo processInfo] systemUptime] * 1000, count,
++                    count > 0 ? [NSStringFromRect(NSRectFromCGRect(box)) UTF8String] : "-");
++        }
+         if (count < 0)
+             view.layer.mask = nil;
+         else

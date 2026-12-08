@@ -1,0 +1,409 @@
+d2d1: Optional per-frame statistics (WINE_D2D_STATS).
+
+Diagnostic only. With WINE_D2D_STATS set, each EndDraw prints the number of Direct3D
+draws and glyph runs in the frame, the time between BeginDraw and EndDraw, the time
+since the previous frame, and the time spent inside each group of Direct2D calls.
+Used to see where Altium's schematic repaint goes.
+
+--- a/dlls/d2d1/d2d1_private.h	2026-12-07 13:45:38
++++ b/dlls/d2d1/d2d1_private.h	2026-12-07 13:45:38
+@@ -1082,4 +1082,39 @@
+             ellipse->point.x, ellipse->point.y, ellipse->radiusX, ellipse->radiusY);
+ }
+ 
++/* Diagnostic statistics, enabled by WINE_D2D_STATS. Time spent inside groups of Direct2D
++ * calls, counted once at the outermost call. See d2d_device_context_EndDraw(). */
++enum d2d_stat
++{
++    D2D_STAT_STROKE,     /* DrawLine, DrawRectangle, DrawGeometry, ... */
++    D2D_STAT_FILL,       /* FillRectangle, FillGeometry, ... */
++    D2D_STAT_TEXT,       /* DrawText, DrawTextLayout, DrawGlyphRun */
++    D2D_STAT_BITMAP,     /* CreateBitmap, DrawBitmap, CreateBitmapBrush */
++    D2D_STAT_BRUSH,      /* CreateSolidColorBrush */
++    D2D_STAT_GEOMETRY,   /* factory Create*Geometry, geometry sink Close */
++    D2D_STAT_COUNT
++};
++extern int d2d_stats_enabled;
++extern unsigned int d2d_stat_depth, d2d_stat_calls[D2D_STAT_COUNT];
++extern LONGLONG d2d_stat_ticks[D2D_STAT_COUNT];
++
++static inline LONGLONG d2d_stat_begin(void)
++{
++    LARGE_INTEGER now;
++
++    if (d2d_stats_enabled <= 0 || d2d_stat_depth++) return 0;
++    QueryPerformanceCounter(&now);
++    return now.QuadPart;
++}
++
++static inline void d2d_stat_end(enum d2d_stat stat, LONGLONG begin)
++{
++    LARGE_INTEGER now;
++
++    if (d2d_stats_enabled <= 0 || --d2d_stat_depth) return;
++    QueryPerformanceCounter(&now);
++    d2d_stat_ticks[stat] += now.QuadPart - begin;
++    d2d_stat_calls[stat]++;
++}
++
+ #endif /* __WINE_D2D1_PRIVATE_H */
+--- a/dlls/d2d1/device.c	2026-12-07 13:42:04
++++ b/dlls/d2d1/device.c	2026-12-07 13:45:38
+@@ -116,6 +116,20 @@
+     --stack->count;
+ }
+ 
++/* Diagnostic, off unless WINE_D2D_STATS is set in the environment: at each EndDraw print
++ * how many Direct3D draws the frame issued, how long the calls between BeginDraw and
++ * EndDraw took, the time since the previous frame ended, and how much of it was spent
++ * inside each group of Direct2D calls. Tells apart a repaint that is slow inside
++ * Direct2D from one that is slow in the program itself. */
++int d2d_stats_enabled = -1;         /* -1: not checked yet */
++unsigned int d2d_stat_depth, d2d_stat_calls[D2D_STAT_COUNT];
++LONGLONG d2d_stat_ticks[D2D_STAT_COUNT];
++static struct
++{
++    LARGE_INTEGER frequency, begin, last_end;
++    unsigned int draws, glyph_runs;
++} d2d_stats;
++
+ static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
+         ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
+         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+@@ -135,6 +149,8 @@
+     vp.Height = render_target->pixel_size.height;
+     vp.MinDepth = 0.0f;
+     vp.MaxDepth = 1.0f;
++
++    if (d2d_stats_enabled > 0) ++d2d_stats.draws;
+ 
+     if (render_target->cs)
+         EnterCriticalSection(render_target->cs);
+@@ -1546,6 +1562,8 @@
+     DWRITE_RENDERING_MODE rendering_mode;
+     HRESULT hr;
+ 
++    if (d2d_stats_enabled > 0) ++d2d_stats.glyph_runs;
++
+     if (FAILED(context->error.code))
+         return;
+ 
+@@ -1988,6 +2006,17 @@
+     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+ 
+     TRACE("iface %p.\n", iface);
++
++    if (d2d_stats_enabled < 0)
++    {
++        d2d_stats_enabled = !!GetEnvironmentVariableW(L"WINE_D2D_STATS", NULL, 0);
++        QueryPerformanceFrequency(&d2d_stats.frequency);
++    }
++    if (d2d_stats_enabled)
++    {
++        QueryPerformanceCounter(&d2d_stats.begin);
++        d2d_stats.draws = d2d_stats.glyph_runs = 0;
++    }
+ 
+     if (context->target.type == D2D_TARGET_COMMAND_LIST)
+         d2d_command_list_begin_draw(context->target.command_list, context);
+@@ -2018,6 +2047,29 @@
+     {
+         if (FAILED(hr = context->ops->device_context_present(context->outer_unknown)))
+             context->error.code = hr;
++    }
++
++    if (d2d_stats_enabled > 0)
++    {
++        LARGE_INTEGER now;
++
++        QueryPerformanceCounter(&now);
++        static const char *names[D2D_STAT_COUNT] = { "stroke", "fill", "text", "bitmap", "brush", "geometry" };
++        double ms = 1000.0 / d2d_stats.frequency.QuadPart, inside = 0.0;
++        char detail[256] = "";
++        unsigned int i;
++
++        for (i = 0; i < D2D_STAT_COUNT; ++i)
++        {
++            inside += d2d_stat_ticks[i] * ms;
++            sprintf(detail + strlen(detail), " %s %u/%.1f", names[i], d2d_stat_calls[i], d2d_stat_ticks[i] * ms);
++        }
++        MESSAGE("d2d frame: %u draws, %u glyph runs, %.1f ms drawing, %.1f ms since previous frame, %.1f ms inside d2d1 (calls/ms:%s)\n",
++                d2d_stats.draws, d2d_stats.glyph_runs, (now.QuadPart - d2d_stats.begin.QuadPart) * ms,
++                d2d_stats.last_end.QuadPart ? (now.QuadPart - d2d_stats.last_end.QuadPart) * ms : 0.0, inside, detail);
++        memset(d2d_stat_ticks, 0, sizeof(d2d_stat_ticks));
++        memset(d2d_stat_calls, 0, sizeof(d2d_stat_calls));
++        d2d_stats.last_end = now;
+     }
+ 
+     return context->error.code;
+@@ -3048,40 +3100,156 @@
+     FIXME("iface %p, image %p, blend_mode %u, target_offset %s, image_rect %s, interpolation_mode %u stub!\n",
+             iface, image, blend_mode, debug_d2d_point_2f(target_offset), debug_d2d_rect_f(image_rect),
+             interpolation_mode);
++}
++
++/* WINE_D2D_STATS: timing wrappers, see d2d1_private.h */
++static void STDMETHODCALLTYPE d2d_device_context_DrawLine_timed(ID2D1DeviceContext6 *iface, D2D1_POINT_2F p0, D2D1_POINT_2F p1, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawLine(iface, p0, p1, brush, stroke_width, stroke_style);
++    d2d_stat_end(D2D_STAT_STROKE, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawRectangle_timed(ID2D1DeviceContext6 *iface, const D2D1_RECT_F *rect, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawRectangle(iface, rect, brush, stroke_width, stroke_style);
++    d2d_stat_end(D2D_STAT_STROKE, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawRoundedRectangle_timed(ID2D1DeviceContext6 *iface, const D2D1_ROUNDED_RECT *rect, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawRoundedRectangle(iface, rect, brush, stroke_width, stroke_style);
++    d2d_stat_end(D2D_STAT_STROKE, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawEllipse_timed(ID2D1DeviceContext6 *iface, const D2D1_ELLIPSE *ellipse, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawEllipse(iface, ellipse, brush, stroke_width, stroke_style);
++    d2d_stat_end(D2D_STAT_STROKE, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry_timed(ID2D1DeviceContext6 *iface, ID2D1Geometry *geometry, ID2D1Brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawGeometry(iface, geometry, brush, stroke_width, stroke_style);
++    d2d_stat_end(D2D_STAT_STROKE, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_FillRectangle_timed(ID2D1DeviceContext6 *iface, const D2D1_RECT_F *rect, ID2D1Brush *brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_FillRectangle(iface, rect, brush);
++    d2d_stat_end(D2D_STAT_FILL, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_FillRoundedRectangle_timed(ID2D1DeviceContext6 *iface, const D2D1_ROUNDED_RECT *rect, ID2D1Brush *brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_FillRoundedRectangle(iface, rect, brush);
++    d2d_stat_end(D2D_STAT_FILL, stat_begin);
+ }
+ 
++static void STDMETHODCALLTYPE d2d_device_context_FillEllipse_timed(ID2D1DeviceContext6 *iface, const D2D1_ELLIPSE *ellipse, ID2D1Brush *brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_FillEllipse(iface, ellipse, brush);
++    d2d_stat_end(D2D_STAT_FILL, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_FillGeometry_timed(ID2D1DeviceContext6 *iface, ID2D1Geometry *geometry, ID2D1Brush *brush, ID2D1Brush *opacity_brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_FillGeometry(iface, geometry, brush, opacity_brush);
++    d2d_stat_end(D2D_STAT_FILL, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawText_timed(ID2D1DeviceContext6 *iface, const WCHAR *string, UINT32 string_len, IDWriteTextFormat *text_format, const D2D1_RECT_F *layout_rect, ID2D1Brush *brush, D2D1_DRAW_TEXT_OPTIONS options, DWRITE_MEASURING_MODE measuring_mode)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawText(iface, string, string_len, text_format, layout_rect, brush, options, measuring_mode);
++    d2d_stat_end(D2D_STAT_TEXT, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawTextLayout_timed(ID2D1DeviceContext6 *iface, D2D1_POINT_2F origin, IDWriteTextLayout *layout, ID2D1Brush *brush, D2D1_DRAW_TEXT_OPTIONS options)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawTextLayout(iface, origin, layout, brush, options);
++    d2d_stat_end(D2D_STAT_TEXT, stat_begin);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawGlyphRun_timed(ID2D1DeviceContext6 *iface, D2D1_POINT_2F baseline_origin, const DWRITE_GLYPH_RUN *glyph_run, ID2D1Brush *brush, DWRITE_MEASURING_MODE measuring_mode)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawGlyphRun(iface, baseline_origin, glyph_run, brush, measuring_mode);
++    d2d_stat_end(D2D_STAT_TEXT, stat_begin);
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateBitmap_timed(ID2D1DeviceContext6 *iface, D2D1_SIZE_U size, const void *src_data, UINT32 pitch, const D2D1_BITMAP_PROPERTIES *desc, ID2D1Bitmap **bitmap)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_device_context_CreateBitmap(iface, size, src_data, pitch, desc, bitmap);
++    d2d_stat_end(D2D_STAT_BITMAP, stat_begin);
++    return ret;
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_DrawBitmap_timed(ID2D1DeviceContext6 *iface, ID2D1Bitmap *bitmap, const D2D1_RECT_F *dst_rect, float opacity, D2D1_BITMAP_INTERPOLATION_MODE interpolation_mode, const D2D1_RECT_F *src_rect)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    d2d_device_context_DrawBitmap(iface, bitmap, dst_rect, opacity, interpolation_mode, src_rect);
++    d2d_stat_end(D2D_STAT_BITMAP, stat_begin);
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateBitmapBrush_timed(ID2D1DeviceContext6 *iface, ID2D1Bitmap *bitmap, const D2D1_BITMAP_BRUSH_PROPERTIES *bitmap_brush_desc, const D2D1_BRUSH_PROPERTIES *brush_desc, ID2D1BitmapBrush **brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_device_context_CreateBitmapBrush(iface, bitmap, bitmap_brush_desc, brush_desc, brush);
++    d2d_stat_end(D2D_STAT_BITMAP, stat_begin);
++    return ret;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSolidColorBrush_timed(ID2D1DeviceContext6 *iface, const D2D1_COLOR_F *color, const D2D1_BRUSH_PROPERTIES *desc, ID2D1SolidColorBrush **brush)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_device_context_CreateSolidColorBrush(iface, color, desc, brush);
++    d2d_stat_end(D2D_STAT_BRUSH, stat_begin);
++    return ret;
++}
++
+ static const struct ID2D1DeviceContext6Vtbl d2d_device_context_vtbl =
+ {
+     d2d_device_context_QueryInterface,
+     d2d_device_context_AddRef,
+     d2d_device_context_Release,
+     d2d_device_context_GetFactory,
+-    d2d_device_context_CreateBitmap,
++    d2d_device_context_CreateBitmap_timed,
+     d2d_device_context_CreateBitmapFromWicBitmap,
+     d2d_device_context_CreateSharedBitmap,
+-    d2d_device_context_CreateBitmapBrush,
+-    d2d_device_context_CreateSolidColorBrush,
++    d2d_device_context_CreateBitmapBrush_timed,
++    d2d_device_context_CreateSolidColorBrush_timed,
+     d2d_device_context_CreateGradientStopCollection,
+     d2d_device_context_CreateLinearGradientBrush,
+     d2d_device_context_CreateRadialGradientBrush,
+     d2d_device_context_CreateCompatibleRenderTarget,
+     d2d_device_context_CreateLayer,
+     d2d_device_context_CreateMesh,
+-    d2d_device_context_DrawLine,
+-    d2d_device_context_DrawRectangle,
+-    d2d_device_context_FillRectangle,
+-    d2d_device_context_DrawRoundedRectangle,
+-    d2d_device_context_FillRoundedRectangle,
+-    d2d_device_context_DrawEllipse,
+-    d2d_device_context_FillEllipse,
+-    d2d_device_context_DrawGeometry,
+-    d2d_device_context_FillGeometry,
++    d2d_device_context_DrawLine_timed,
++    d2d_device_context_DrawRectangle_timed,
++    d2d_device_context_FillRectangle_timed,
++    d2d_device_context_DrawRoundedRectangle_timed,
++    d2d_device_context_FillRoundedRectangle_timed,
++    d2d_device_context_DrawEllipse_timed,
++    d2d_device_context_FillEllipse_timed,
++    d2d_device_context_DrawGeometry_timed,
++    d2d_device_context_FillGeometry_timed,
+     d2d_device_context_FillMesh,
+     d2d_device_context_FillOpacityMask,
+-    d2d_device_context_DrawBitmap,
+-    d2d_device_context_DrawText,
+-    d2d_device_context_DrawTextLayout,
+-    d2d_device_context_DrawGlyphRun,
++    d2d_device_context_DrawBitmap_timed,
++    d2d_device_context_DrawText_timed,
++    d2d_device_context_DrawTextLayout_timed,
++    d2d_device_context_DrawGlyphRun_timed,
+     d2d_device_context_SetTransform,
+     d2d_device_context_GetTransform,
+     d2d_device_context_SetAntialiasMode,
+--- a/dlls/d2d1/factory.c	2026-12-07 13:45:38
++++ b/dlls/d2d1/factory.c	2026-12-07 13:45:38
+@@ -1234,8 +1234,49 @@
+     TRACE("iface %p, dxgi_device %p, device %p.\n", iface, dxgi_device, device);
+ 
+     return d2d_factory_create_device((ID2D1Factory1 *)iface, dxgi_device, true, &IID_ID2D1Device6, (void **)device);
++}
++
++/* WINE_D2D_STATS: timing wrappers, see d2d1_private.h */
++static HRESULT STDMETHODCALLTYPE d2d_factory_CreateRectangleGeometry_timed(ID2D1Factory7 *iface, const D2D1_RECT_F *rect, ID2D1RectangleGeometry **geometry)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_factory_CreateRectangleGeometry(iface, rect, geometry);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
+ }
+ 
++static HRESULT STDMETHODCALLTYPE d2d_factory_CreateRoundedRectangleGeometry_timed(ID2D1Factory7 *iface, const D2D1_ROUNDED_RECT *rounded_rect, ID2D1RoundedRectangleGeometry **geometry)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_factory_CreateRoundedRectangleGeometry(iface, rounded_rect, geometry);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_factory_CreateEllipseGeometry_timed(ID2D1Factory7 *iface, const D2D1_ELLIPSE *ellipse, ID2D1EllipseGeometry **geometry)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_factory_CreateEllipseGeometry(iface, ellipse, geometry);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_factory_CreatePathGeometry_timed(ID2D1Factory7 *iface, ID2D1PathGeometry **geometry)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_factory_CreatePathGeometry(iface, geometry);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_factory_CreateStrokeStyle_timed(ID2D1Factory7 *iface, const D2D1_STROKE_STYLE_PROPERTIES *desc, const float *dashes, UINT32 dash_count, ID2D1StrokeStyle **stroke_style)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_factory_CreateStrokeStyle(iface, desc, dashes, dash_count, stroke_style);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
++}
++
+ static const struct ID2D1Factory7Vtbl d2d_factory_vtbl =
+ {
+     d2d_factory_QueryInterface,
+@@ -1243,13 +1284,13 @@
+     d2d_factory_Release,
+     d2d_factory_ReloadSystemMetrics,
+     d2d_factory_GetDesktopDpi,
+-    d2d_factory_CreateRectangleGeometry,
+-    d2d_factory_CreateRoundedRectangleGeometry,
+-    d2d_factory_CreateEllipseGeometry,
++    d2d_factory_CreateRectangleGeometry_timed,
++    d2d_factory_CreateRoundedRectangleGeometry_timed,
++    d2d_factory_CreateEllipseGeometry_timed,
+     d2d_factory_CreateGeometryGroup,
+     d2d_factory_CreateTransformedGeometry,
+-    d2d_factory_CreatePathGeometry,
+-    d2d_factory_CreateStrokeStyle,
++    d2d_factory_CreatePathGeometry_timed,
++    d2d_factory_CreateStrokeStyle_timed,
+     d2d_factory_CreateDrawingStateBlock,
+     d2d_factory_CreateWicBitmapRenderTarget,
+     d2d_factory_CreateHwndRenderTarget,
+--- a/dlls/d2d1/geometry.c	2026-12-07 13:45:38
++++ b/dlls/d2d1/geometry.c	2026-12-07 13:45:38
+@@ -3380,6 +3380,15 @@
+     ++geometry->u.path.segment_count;
+ }
+ 
++/* WINE_D2D_STATS: timing wrappers, see d2d1_private.h */
++static HRESULT STDMETHODCALLTYPE d2d_geometry_sink_Close_timed(ID2D1GeometrySink *iface)
++{
++    LONGLONG stat_begin = d2d_stat_begin();
++    HRESULT ret = d2d_geometry_sink_Close(iface);
++    d2d_stat_end(D2D_STAT_GEOMETRY, stat_begin);
++    return ret;
++}
++
+ static const struct ID2D1GeometrySinkVtbl d2d_geometry_sink_vtbl =
+ {
+     d2d_geometry_sink_QueryInterface,
+@@ -3391,7 +3400,7 @@
+     d2d_geometry_sink_AddLines,
+     d2d_geometry_sink_AddBeziers,
+     d2d_geometry_sink_EndFigure,
+-    d2d_geometry_sink_Close,
++    d2d_geometry_sink_Close_timed,
+     d2d_geometry_sink_AddLine,
+     d2d_geometry_sink_AddBezier,
+     d2d_geometry_sink_AddQuadraticBezier,

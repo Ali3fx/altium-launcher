@@ -1,0 +1,48 @@
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 17:02:16
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 17:02:16
+@@ -538,8 +538,45 @@
+         image = CGImageCreateWithImageInRect(maskedImage, imageRect);
+         CGImageRelease(maskedImage);
+ 
++        /* The surface image is tagged sRGB.  When the window's colour space is
++         * anything else (any wide-gamut display), Core Animation converts the
++         * whole image on the CPU, on this thread, every time the layer contents
++         * change: tens of milliseconds for a large Retina window, for every
++         * repaint of the program's ordinary (GDI) user interface.  Hand it the
++         * pixels as being in the window's own colour space instead, so it only
++         * has to copy them.  That is also how Windows shows them (programs are
++         * not colour managed there) and how the Metal views beside them are
++         * shown.  WINE_MAC_SRGB_WINDOW_IMAGES=1 restores the conversion. */
+         if (image)
+         {
++            static int convert = -1;
++            CGColorSpaceRef windowSpace;
++
++            CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
++
++            /* Only for opaque images.  A window with per-pixel alpha (a splash
++             * screen, say) can hold pixels that are fully transparent yet have a
++             * colour, which is not valid premultiplied data: the conversion drops
++             * them, but composited directly they are added on top and show as
++             * white lines.  Such windows are small and rare; they keep the
++             * conversion, as do shaped windows. */
++            if (convert < 0) convert = getenv("WINE_MAC_SRGB_WINDOW_IMAGES") != NULL;
++            if (!convert && !shapeImage &&
++                (alpha == kCGImageAlphaNoneSkipFirst || alpha == kCGImageAlphaNoneSkipLast || alpha == kCGImageAlphaNone) &&
++                (windowSpace = [[window colorSpace] CGColorSpace]) &&
++                CGColorSpaceGetModel(windowSpace) == kCGColorSpaceModelRGB)
++            {
++                CGImageRef tagged = CGImageCreateCopyWithColorSpace(image, windowSpace);
++                if (tagged)
++                {
++                    CGImageRelease(image);
++                    image = tagged;
++                }
++            }
++        }
++
++        if (image)
++        {
+             layer.position = surfaceRect.origin;
+             layer.contents = (id)image;
+             CFRelease(image);

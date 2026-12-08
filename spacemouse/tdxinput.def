@@ -1,0 +1,4 @@
+LIBRARY wine-tdxinput.dll
+EXPORTS
+  DllGetClassObject PRIVATE
+  DllCanUnloadNow PRIVATE

@@ -1,0 +1,172 @@
+bcrypt: Implement BCryptDecrypt with BCRYPT_PAD_NONE for RSA keys.
+
+Raw (unpadded) RSA decryption returned STATUS_NOT_IMPLEMENTED. Simberian's
+Simbeor SDK, which Altium Designer uses for PCB impedance calculation, decrypts
+its licence that way (RSAPRIVATEBLOB key, 64-byte blocks). With the call failing
+its licence record is empty, std::stoi throws on a worker thread, and X2.exe is
+terminated as soon as a PCB document is opened. GnuTLS has no unpadded private-key
+API, so the modular exponentiation is done in bcrypt's unix library.
+
+--- a/dlls/bcrypt/bcrypt_main.c	2026-12-07 13:05:32
++++ b/dlls/bcrypt/bcrypt_main.c	2026-12-07 13:05:32
+@@ -2432,7 +2432,8 @@
+     }
+     else
+     {
+-        if (flags & BCRYPT_PAD_NONE)
++        /* unpadded decryption is implemented for RSA only */
++        if ((flags & BCRYPT_PAD_NONE) && key->alg_id != ALG_ID_RSA)
+         {
+             FIXME( "flags %#lx not implemented\n", flags );
+             return STATUS_NOT_IMPLEMENTED;
+--- a/dlls/bcrypt/gnutls.c	2026-12-07 13:05:32
++++ b/dlls/bcrypt/gnutls.c	2026-12-07 13:05:32
+@@ -2827,8 +2827,138 @@
+         return STATUS_INTERNAL_ERROR;
+     }
+     return STATUS_SUCCESS;
++}
++
++/* Unpadded RSA private-key operation for BCRYPT_PAD_NONE. GnuTLS has no API for it, so
++ * the modular exponentiation is done here: plain square-and-multiply with shift-and-add
++ * multiplication on 32-bit limbs. Values are little-endian limb arrays below the modulus.
++ * Small and slow rather than fast, and not constant-time. */
++static int rsa_raw_cmp( const UINT32 *a, const UINT32 *b, unsigned int n )
++{
++    while (n--) if (a[n] != b[n]) return a[n] > b[n] ? 1 : -1;
++    return 0;
++}
++
++static void rsa_raw_sub( UINT32 *a, const UINT32 *b, unsigned int n )
++{
++    UINT64 borrow = 0;
++    unsigned int i;
++
++    for (i = 0; i < n; i++)
++    {
++        UINT64 t = (UINT64)a[i] - b[i] - borrow;
++        a[i] = (UINT32)t;
++        borrow = (t >> 32) & 1;
++    }
++}
++
++/* r = a * b mod m; r must not alias a or b */
++static void rsa_raw_mulmod( UINT32 *r, const UINT32 *a, const UINT32 *b, const UINT32 *m, unsigned int n )
++{
++    unsigned int i;
++    int bit;
++
++    memset( r, 0, n * sizeof(*r) );
++    for (bit = n * 32 - 1; bit >= 0; bit--)
++    {
++        UINT32 carry = 0;
++        for (i = 0; i < n; i++)
++        {
++            UINT32 next = r[i] >> 31;
++            r[i] = (r[i] << 1) | carry;
++            carry = next;
++        }
++        if (carry || rsa_raw_cmp( r, m, n ) >= 0) rsa_raw_sub( r, m, n );
++        if ((b[bit / 32] >> (bit % 32)) & 1)
++        {
++            UINT64 sum = 0;
++            for (i = 0; i < n; i++)
++            {
++                sum += (UINT64)r[i] + a[i];
++                r[i] = (UINT32)sum;
++                sum >>= 32;
++            }
++            if (sum || rsa_raw_cmp( r, m, n ) >= 0) rsa_raw_sub( r, m, n );
++        }
++    }
+ }
+ 
++static void rsa_raw_load( UINT32 *v, unsigned int n, const unsigned char *data, unsigned int size )
++{
++    unsigned int i;
++
++    memset( v, 0, n * sizeof(*v) );
++    for (i = 0; i < size && i < n * 4; i++) v[i / 4] |= (UINT32)data[size - 1 - i] << (8 * (i % 4));
++}
++
++/* out = in ^ exp mod mod; all big-endian byte strings, in and out are mod_len bytes.
++ * Returns 0 on success, 1 if in >= mod, 2 if out of memory. */
++static int rsa_raw_modexp( unsigned char *out, const unsigned char *in, const unsigned char *exp,
++                           unsigned int exp_len, const unsigned char *mod, unsigned int mod_len )
++{
++    unsigned int i, n = (mod_len + 3) / 4;
++    UINT32 *m, *base, *result, *tmp;
++    int bit;
++
++    if (!(m = malloc( 4 * n * sizeof(*m) ))) return 2;
++    base = m + n; result = base + n; tmp = result + n;
++
++    rsa_raw_load( m, n, mod, mod_len );
++    rsa_raw_load( base, n, in, mod_len );
++    if (rsa_raw_cmp( base, m, n ) >= 0)
++    {
++        free( m );
++        return 1;
++    }
++    memset( result, 0, n * sizeof(*result) );
++    result[0] = 1;
++    for (bit = exp_len * 8 - 1; bit >= 0; bit--)
++    {
++        rsa_raw_mulmod( tmp, result, result, m, n );
++        if ((exp[exp_len - 1 - bit / 8] >> (bit % 8)) & 1) rsa_raw_mulmod( result, tmp, base, m, n );
++        else memcpy( result, tmp, n * sizeof(*result) );
++    }
++    for (i = 0; i < mod_len; i++) out[mod_len - 1 - i] = (unsigned char)(result[i / 4] >> (8 * (i % 4)));
++    free( m );
++    return 0;
++}
++
++static NTSTATUS key_rsa_decrypt_raw( const struct key_asymmetric_decrypt_params *params )
++{
++    gnutls_datum_t m, e, d, p, q, u, e1, e2;
++    const unsigned char *mod, *exp;
++    unsigned int mod_len, exp_len;
++    NTSTATUS status = STATUS_SUCCESS;
++    int ret;
++
++    if (!key_data(params->key)->a.privkey) return STATUS_INVALID_PARAMETER;
++
++    if ((ret = pgnutls_privkey_export_rsa_raw( key_data(params->key)->a.privkey, &m, &e, &d, &p, &q, &u, &e1, &e2 )))
++    {
++        pgnutls_perror( ret );
++        return STATUS_INTERNAL_ERROR;
++    }
++
++    /* GnuTLS may prefix the numbers with a zero byte */
++    for (mod = m.data, mod_len = m.size; mod_len && !*mod; mod++) mod_len--;
++    for (exp = d.data, exp_len = d.size; exp_len && !*exp; exp++) exp_len--;
++
++    *params->ret_len = mod_len;
++    if (!params->output) status = STATUS_SUCCESS;  /* size query */
++    else if (params->output_len < mod_len) status = STATUS_BUFFER_TOO_SMALL;
++    else if (params->input_len != mod_len) status = STATUS_INVALID_PARAMETER;
++    else switch (rsa_raw_modexp( params->output, params->input, exp, exp_len, mod, mod_len ))
++    {
++    case 0: break;
++    case 1: status = STATUS_INVALID_PARAMETER; break;
++    default: status = STATUS_NO_MEMORY; break;
++    }
++
++    free( m.data ); free( e.data ); free( d.data ); free( p.data ); free( q.data );
++    free( u.data ); free( e1.data ); free( e2.data );
++    return status;
++}
++
+ static NTSTATUS key_asymmetric_decrypt( void *args )
+ {
+     const struct key_asymmetric_decrypt_params *params = args;
+@@ -2836,6 +2966,9 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     int ret;
+ 
++    if (params->key->alg_id == ALG_ID_RSA && (params->flags & BCRYPT_PAD_NONE))
++        return key_rsa_decrypt_raw( params );
++
+     if (params->key->alg_id == ALG_ID_RSA && params->flags & BCRYPT_PAD_OAEP)
+     {
+         BCRYPT_OAEP_PADDING_INFO *pad = params->padding;

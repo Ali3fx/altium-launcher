@@ -1,0 +1,437 @@
+diff -u -r a/dlls/dcomp/Makefile.in b/dlls/dcomp/Makefile.in
+--- a/dlls/dcomp/Makefile.in	2026-12-08 11:39:41
++++ b/dlls/dcomp/Makefile.in	2026-12-08 13:36:58
+@@ -1,4 +1,5 @@
+ MODULE    = dcomp.dll
++IMPORTS   = uuid user32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff -u -r a/dlls/dcomp/device.c b/dlls/dcomp/device.c
+--- a/dlls/dcomp/device.c	2026-12-08 11:38:07
++++ b/dlls/dcomp/device.c	2026-12-08 13:36:58
+@@ -17,19 +17,422 @@
+  */
+ #include <stdarg.h>
+ 
++#define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
+ #include "objidl.h"
+ #include "dxgi.h"
++#include "dcomp.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
+ 
+-HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
++static BOOL dcomp_record(void);
++
++/* IID_IDCompositionDevice; defined here so the library needs no GUID library for it. */
++static const GUID iid_dcomp_device = {0xc37ea93a, 0xe7aa, 0x450d, {0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3}};
++
++/* A device without a rendering device behind it. Nothing can be composed with it,
++ * but it answers the frame-timing questions callers use such a device for.
++ *
++ * Chromium's GPU process (Edge WebView2 158) creates one with no DXGI device, then asks
++ * for a target on its output window. It accepts only E_ACCESSDENIED from the device
++ * creation and only E_INVALIDARG from CreateTargetForHwnd as "no composition here, draw
++ * without it"; any other failure (E_NOTIMPL from the old stubs) is a fatal CHECK, and
++ * after three GPU process crashes the whole browser exits. So the device is created,
++ * window targets are refused with E_INVALIDARG, and everything else that would build a
++ * visual tree fails with E_NOTIMPL. */
++struct timing_device
+ {
+-    FIXME("%p, %s, %p.\n", dxgi_device, debugstr_guid(iid), device);
++    IDCompositionDevice IDCompositionDevice_iface;
++    LONG refcount;
++};
+ 
++static inline struct timing_device *impl_from_IDCompositionDevice(IDCompositionDevice *iface)
++{
++    return CONTAINING_RECORD(iface, struct timing_device, IDCompositionDevice_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_QueryInterface(IDCompositionDevice *iface, REFIID iid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &iid_dcomp_device) || IsEqualGUID(iid, &IID_IUnknown))
++    {
++        IDCompositionDevice_AddRef(iface);
++        *out = iface;
++        return S_OK;
++    }
++
++    WARN("%s not implemented.\n", debugstr_guid(iid));
++    if (dcomp_record()) ERR("device %p QI %s\n", iface, debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE timing_device_AddRef(IDCompositionDevice *iface)
++{
++    struct timing_device *device = impl_from_IDCompositionDevice(iface);
++    ULONG refcount = InterlockedIncrement(&device->refcount);
++
++    TRACE("%p increasing refcount to %lu.\n", iface, refcount);
++    return refcount;
++}
++
++static ULONG STDMETHODCALLTYPE timing_device_Release(IDCompositionDevice *iface)
++{
++    struct timing_device *device = impl_from_IDCompositionDevice(iface);
++    ULONG refcount = InterlockedDecrement(&device->refcount);
++
++    TRACE("%p decreasing refcount to %lu.\n", iface, refcount);
++    if (!refcount)
++        free(device);
++    return refcount;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_Commit(IDCompositionDevice *iface)
++{
++    TRACE("%p.\n", iface);
++    if (dcomp_record()) ERR("device %p Commit\n", iface);
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_WaitForCommitCompletion(IDCompositionDevice *iface)
++{
++    TRACE("%p.\n", iface);
++    return S_OK;
++}
++
++static UINT display_refresh_rate(void)
++{
++    DEVMODEW mode = {.dmSize = sizeof(mode)};
++
++    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)
++            && mode.dmDisplayFrequency > 1 && mode.dmDisplayFrequency <= 1000)
++        return mode.dmDisplayFrequency;
++    return 60;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_GetFrameStatistics(IDCompositionDevice *iface,
++        DCOMPOSITION_FRAME_STATISTICS *stats)
++{
++    LARGE_INTEGER now, frequency;
++    UINT rate = display_refresh_rate();
++    LONGLONG period;
++
++    TRACE("%p, %p.\n", iface, stats);
++
++    if (!stats)
++        return E_INVALIDARG;
++
++    QueryPerformanceCounter(&now);
++    QueryPerformanceFrequency(&frequency);
++    period = frequency.QuadPart / rate;
++
++    /* Frames are taken to start at whole multiples of the refresh period. */
++    stats->currentTime = now;
++    stats->timeFrequency = frequency;
++    stats->currentCompositionRate.Numerator = rate;
++    stats->currentCompositionRate.Denominator = 1;
++    stats->lastFrameTime.QuadPart = now.QuadPart - now.QuadPart % period;
++    stats->nextEstimatedFrameTime.QuadPart = stats->lastFrameTime.QuadPart + period;
++    return S_OK;
++}
++
++
++/* ---- Recording mode (WINE_DCOMP_RECORD=1): accept window targets and visuals and log
++ * every call, to learn what a program needs. Nothing is displayed. ---- */
++static BOOL dcomp_record(void)
++{
++    static int on = -1;
++    if (on < 0) { char buf[8]; on = GetEnvironmentVariableA("WINE_DCOMP_RECORD", buf, sizeof(buf)) > 0; }
++    return on;
++}
++
++static void describe_content(IUnknown *content)
++{
++    static const struct { GUID iid; const char *name; } ifaces[] =
++    {
++        {{0x790a45f7,0x0d42,0x4876,{0x98,0x3a,0x0a,0x55,0xcf,0xe6,0xf4,0xaa}}, "IDXGISwapChain1"},
++        {{0x310d36a0,0xd2e7,0x4c0a,{0xaa,0x04,0x6a,0x9d,0x23,0xb8,0x88,0x6a}}, "IDXGISwapChain"},
++        {{0xbb8a4953,0x2c99,0x4f5a,{0x96,0xf5,0x48,0x19,0x02,0x7f,0xa3,0xac}}, "IDCompositionSurface"},
++        {{0xae471c51,0x5f53,0x4a24,{0x8d,0x3e,0xd0,0xc3,0x9c,0x30,0xb3,0xf0}}, "IDCompositionVirtualSurface"},
++        {{0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}}, "ID3D11Texture2D"},
++    };
++    unsigned int i;
++    void *out;
++
++    if (!content) { ERR("    content NULL\n"); return; }
++    for (i = 0; i < ARRAY_SIZE(ifaces); i++)
++        if (SUCCEEDED(IUnknown_QueryInterface(content, &ifaces[i].iid, &out)))
++        {
++            ERR("    content %p is %s\n", content, ifaces[i].name);
++            IUnknown_Release((IUnknown *)out);
++        }
++}
++
++struct rec_object
++{
++    IDCompositionVisual2 IDCompositionVisual2_iface;   /* first: visuals */
++    IDCompositionTarget IDCompositionTarget_iface;
++    LONG refcount;
++    const char *kind;
++};
++
++static struct rec_object *rec_from_visual(IDCompositionVisual2 *iface)
++{ return CONTAINING_RECORD(iface, struct rec_object, IDCompositionVisual2_iface); }
++static struct rec_object *rec_from_target(IDCompositionTarget *iface)
++{ return CONTAINING_RECORD(iface, struct rec_object, IDCompositionTarget_iface); }
++
++static const GUID iid_visual = {0x4d93059d,0x097b,0x4651,{0x9a,0x60,0xf0,0xf2,0x51,0x16,0xe2,0xf3}};
++static const GUID iid_visual2 = {0xe8de1639,0x4331,0x4b26,{0xbc,0x5f,0x6a,0x32,0x1d,0x34,0x7a,0x85}};
++static const GUID iid_target = {0xeacdd04c,0x117e,0x4e17,{0x88,0xf4,0xd1,0xb1,0x2b,0x0e,0x3d,0x89}};
++
++static HRESULT STDMETHODCALLTYPE rv_QueryInterface(IDCompositionVisual2 *iface, REFIID iid, void **out)
++{
++    struct rec_object *o = rec_from_visual(iface);
++    if (IsEqualGUID(iid, &iid_visual) || IsEqualGUID(iid, &iid_visual2) || IsEqualGUID(iid, &IID_IUnknown))
++    { *out = iface; InterlockedIncrement(&o->refcount); return S_OK; }
++    ERR("visual %p QI %s\n", iface, debugstr_guid(iid));
++    *out = NULL; return E_NOINTERFACE;
++}
++static ULONG STDMETHODCALLTYPE rv_AddRef(IDCompositionVisual2 *iface) { return InterlockedIncrement(&rec_from_visual(iface)->refcount); }
++static ULONG STDMETHODCALLTYPE rv_Release(IDCompositionVisual2 *iface)
++{
++    struct rec_object *o = rec_from_visual(iface); ULONG r = InterlockedDecrement(&o->refcount);
++    if (!r) { ERR("visual %p freed\n", iface); free(o); }
++    return r;
++}
++#define RV_LOG0(name) static HRESULT STDMETHODCALLTYPE rv_##name(IDCompositionVisual2 *iface) { ERR("visual %p " #name "\n", iface); return S_OK; }
++#define RV_LOGP(name, type) static HRESULT STDMETHODCALLTYPE rv_##name(IDCompositionVisual2 *iface, type a) { ERR("visual %p " #name " %p\n", iface, (void *)(UINT_PTR)a); return S_OK; }
++#define RV_LOGF(name) static HRESULT STDMETHODCALLTYPE rv_##name(IDCompositionVisual2 *iface, float a) { ERR("visual %p " #name " %f\n", iface, a); return S_OK; }
++#define RV_LOGI(name, type) static HRESULT STDMETHODCALLTYPE rv_##name(IDCompositionVisual2 *iface, type a) { ERR("visual %p " #name " %d\n", iface, (int)a); return S_OK; }
++RV_LOGP(SetOffsetXAnimation, IDCompositionAnimation *)
++RV_LOGF(SetOffsetX)
++RV_LOGP(SetOffsetYAnimation, IDCompositionAnimation *)
++RV_LOGF(SetOffsetY)
++RV_LOGP(SetTransformObject, IDCompositionTransform *)
++static HRESULT STDMETHODCALLTYPE rv_SetTransform(IDCompositionVisual2 *iface, const D2D_MATRIX_3X2_F *m)
++{ ERR("visual %p SetTransform %f %f %f %f %f %f\n", iface, m->_11, m->_12, m->_21, m->_22, m->_31, m->_32); return S_OK; }
++RV_LOGP(SetTransformParent, IDCompositionVisual *)
++RV_LOGP(SetEffect, IDCompositionEffect *)
++RV_LOGI(SetBitmapInterpolationMode, enum DCOMPOSITION_BITMAP_INTERPOLATION_MODE)
++RV_LOGI(SetBorderMode, enum DCOMPOSITION_BORDER_MODE)
++RV_LOGP(SetClipObject, IDCompositionClip *)
++static HRESULT STDMETHODCALLTYPE rv_SetClip(IDCompositionVisual2 *iface, const D2D_RECT_F *r)
++{ ERR("visual %p SetClip %f,%f-%f,%f\n", iface, r->left, r->top, r->right, r->bottom); return S_OK; }
++static HRESULT STDMETHODCALLTYPE rv_SetContent(IDCompositionVisual2 *iface, IUnknown *content)
++{ ERR("visual %p SetContent %p\n", iface, content); describe_content(content); return S_OK; }
++static HRESULT STDMETHODCALLTYPE rv_AddVisual(IDCompositionVisual2 *iface, IDCompositionVisual *v, BOOL above, IDCompositionVisual *ref)
++{ ERR("visual %p AddVisual %p above %d ref %p\n", iface, v, above, ref); return S_OK; }
++RV_LOGP(RemoveVisual, IDCompositionVisual *)
++RV_LOG0(RemoveAllVisuals)
++RV_LOGI(SetCompositeMode, enum DCOMPOSITION_COMPOSITE_MODE)
++RV_LOGI(SetOpacityMode, enum DCOMPOSITION_OPACITY_MODE)
++RV_LOGI(SetBackFaceVisibility, enum DCOMPOSITION_BACKFACE_VISIBILITY)
++
++static const IDCompositionVisual2Vtbl rec_visual_vtbl =
++{
++    rv_QueryInterface, rv_AddRef, rv_Release,
++    rv_SetOffsetXAnimation, rv_SetOffsetX, rv_SetOffsetYAnimation, rv_SetOffsetY,
++    rv_SetTransformObject, rv_SetTransform, rv_SetTransformParent, rv_SetEffect,
++    rv_SetBitmapInterpolationMode, rv_SetBorderMode, rv_SetClipObject, rv_SetClip,
++    rv_SetContent, rv_AddVisual, rv_RemoveVisual, rv_RemoveAllVisuals, rv_SetCompositeMode,
++    rv_SetOpacityMode, rv_SetBackFaceVisibility,
++};
++
++static HRESULT STDMETHODCALLTYPE rt_QueryInterface(IDCompositionTarget *iface, REFIID iid, void **out)
++{
++    struct rec_object *o = rec_from_target(iface);
++    if (IsEqualGUID(iid, &iid_target) || IsEqualGUID(iid, &IID_IUnknown))
++    { *out = iface; InterlockedIncrement(&o->refcount); return S_OK; }
++    ERR("target %p QI %s\n", iface, debugstr_guid(iid));
++    *out = NULL; return E_NOINTERFACE;
++}
++static ULONG STDMETHODCALLTYPE rt_AddRef(IDCompositionTarget *iface) { return InterlockedIncrement(&rec_from_target(iface)->refcount); }
++static ULONG STDMETHODCALLTYPE rt_Release(IDCompositionTarget *iface)
++{
++    struct rec_object *o = rec_from_target(iface); ULONG r = InterlockedDecrement(&o->refcount);
++    if (!r) { ERR("target %p freed\n", iface); free(o); }
++    return r;
++}
++static HRESULT STDMETHODCALLTYPE rt_SetRoot(IDCompositionTarget *iface, IDCompositionVisual *visual)
++{ ERR("target %p SetRoot %p\n", iface, visual); return S_OK; }
++static const IDCompositionTargetVtbl rec_target_vtbl = { rt_QueryInterface, rt_AddRef, rt_Release, rt_SetRoot };
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateTargetForHwnd(IDCompositionDevice *iface,
++        HWND hwnd, BOOL topmost, IDCompositionTarget **target)
++{
++    /* Not composed: refuse the window the way Windows refuses one it cannot target,
++     * which callers handle by presenting without composition (see above). */
++    if (dcomp_record())
++    {
++        struct rec_object *o = calloc(1, sizeof(*o));
++        o->IDCompositionTarget_iface.lpVtbl = &rec_target_vtbl; o->refcount = 1;
++        *target = &o->IDCompositionTarget_iface;
++        ERR("device %p CreateTargetForHwnd hwnd %p topmost %d -> %p\n", iface, hwnd, topmost, *target);
++        return S_OK;
++    }
++    FIXME("%p, %p, %d, %p: composition is not implemented, refusing.\n", iface, hwnd, topmost, target);
++    if (target) *target = NULL;
++    return E_INVALIDARG;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateVisual(IDCompositionDevice *iface, IDCompositionVisual **visual)
++{
++    if (dcomp_record())
++    {
++        struct rec_object *o = calloc(1, sizeof(*o));
++        o->IDCompositionVisual2_iface.lpVtbl = &rec_visual_vtbl; o->refcount = 1;
++        *visual = (IDCompositionVisual *)&o->IDCompositionVisual2_iface;
++        ERR("device %p CreateVisual -> %p\n", iface, *visual);
++        return S_OK;
++    }
++    FIXME("%p, %p stub!\n", iface, visual);
++    if (visual) *visual = NULL;
+     return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateSurface(IDCompositionDevice *iface, UINT width, UINT height,
++        DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **surface)
++{
++    FIXME("%p, %u, %u, %#x, %#x, %p stub!\n", iface, width, height, format, alpha_mode, surface);
++    if (surface) *surface = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateVirtualSurface(IDCompositionDevice *iface, UINT width,
++        UINT height, DXGI_FORMAT format, DXGI_ALPHA_MODE alpha_mode, IDCompositionVirtualSurface **surface)
++{
++    FIXME("%p, %u, %u, %#x, %#x, %p stub!\n", iface, width, height, format, alpha_mode, surface);
++    if (surface) *surface = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateSurfaceFromHandle(IDCompositionDevice *iface,
++        HANDLE handle, IUnknown **surface)
++{
++    FIXME("%p, %p, %p stub!\n", iface, handle, surface);
++    if (surface) *surface = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateSurfaceFromHwnd(IDCompositionDevice *iface,
++        HWND hwnd, IUnknown **surface)
++{
++    FIXME("%p, %p, %p stub!\n", iface, hwnd, surface);
++    if (surface) *surface = NULL;
++    return E_NOTIMPL;
++}
++
++#define TIMING_DEVICE_CREATE_STUB(name, type) \
++static HRESULT STDMETHODCALLTYPE timing_device_##name(IDCompositionDevice *iface, type **out) \
++{ \
++    FIXME("%p, %p stub!\n", iface, out); \
++    if (out) *out = NULL; \
++    return E_NOTIMPL; \
++}
++
++TIMING_DEVICE_CREATE_STUB(CreateTranslateTransform, IDCompositionTranslateTransform)
++TIMING_DEVICE_CREATE_STUB(CreateScaleTransform, IDCompositionScaleTransform)
++TIMING_DEVICE_CREATE_STUB(CreateRotateTransform, IDCompositionRotateTransform)
++TIMING_DEVICE_CREATE_STUB(CreateSkewTransform, IDCompositionSkewTransform)
++TIMING_DEVICE_CREATE_STUB(CreateMatrixTransform, IDCompositionMatrixTransform)
++TIMING_DEVICE_CREATE_STUB(CreateTranslateTransform3D, IDCompositionTranslateTransform3D)
++TIMING_DEVICE_CREATE_STUB(CreateScaleTransform3D, IDCompositionScaleTransform3D)
++TIMING_DEVICE_CREATE_STUB(CreateRotateTransform3D, IDCompositionRotateTransform3D)
++TIMING_DEVICE_CREATE_STUB(CreateMatrixTransform3D, IDCompositionMatrixTransform3D)
++TIMING_DEVICE_CREATE_STUB(CreateEffectGroup, IDCompositionEffectGroup)
++TIMING_DEVICE_CREATE_STUB(CreateRectangleClip, IDCompositionRectangleClip)
++TIMING_DEVICE_CREATE_STUB(CreateAnimation, IDCompositionAnimation)
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateTransformGroup(IDCompositionDevice *iface,
++        IDCompositionTransform **transforms, UINT elements, IDCompositionTransform **group)
++{
++    FIXME("%p, %p, %u, %p stub!\n", iface, transforms, elements, group);
++    if (group) *group = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CreateTransform3DGroup(IDCompositionDevice *iface,
++        IDCompositionTransform3D **transforms, UINT elements, IDCompositionTransform3D **group)
++{
++    FIXME("%p, %p, %u, %p stub!\n", iface, transforms, elements, group);
++    if (group) *group = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE timing_device_CheckDeviceState(IDCompositionDevice *iface, BOOL *valid)
++{
++    TRACE("%p, %p.\n", iface, valid);
++    if (!valid)
++        return E_INVALIDARG;
++    *valid = TRUE;
++    return S_OK;
++}
++
++static const IDCompositionDeviceVtbl timing_device_vtbl =
++{
++    timing_device_QueryInterface,
++    timing_device_AddRef,
++    timing_device_Release,
++    timing_device_Commit,
++    timing_device_WaitForCommitCompletion,
++    timing_device_GetFrameStatistics,
++    timing_device_CreateTargetForHwnd,
++    timing_device_CreateVisual,
++    timing_device_CreateSurface,
++    timing_device_CreateVirtualSurface,
++    timing_device_CreateSurfaceFromHandle,
++    timing_device_CreateSurfaceFromHwnd,
++    timing_device_CreateTranslateTransform,
++    timing_device_CreateScaleTransform,
++    timing_device_CreateRotateTransform,
++    timing_device_CreateSkewTransform,
++    timing_device_CreateMatrixTransform,
++    timing_device_CreateTransformGroup,
++    timing_device_CreateTranslateTransform3D,
++    timing_device_CreateScaleTransform3D,
++    timing_device_CreateRotateTransform3D,
++    timing_device_CreateMatrixTransform3D,
++    timing_device_CreateTransform3DGroup,
++    timing_device_CreateEffectGroup,
++    timing_device_CreateRectangleClip,
++    timing_device_CreateAnimation,
++    timing_device_CheckDeviceState,
++};
++
++HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
++{
++    struct timing_device *object;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p.\n", dxgi_device, debugstr_guid(iid), device);
++
++    if (!device)
++        return E_INVALIDARG;
++    *device = NULL;
++
++    /* With a rendering device the caller wants to compose content, which is not
++     * implemented; keep failing so it takes its fallback path. */
++    if (dxgi_device)
++    {
++        FIXME("%p, %s, %p: composition is not implemented.\n", dxgi_device, debugstr_guid(iid), device);
++        return E_NOTIMPL;
++    }
++
++    if (!(object = calloc(1, sizeof(*object))))
++        return E_OUTOFMEMORY;
++    object->IDCompositionDevice_iface.lpVtbl = &timing_device_vtbl;
++    object->refcount = 1;
++
++    hr = IDCompositionDevice_QueryInterface(&object->IDCompositionDevice_iface, iid, device);
++    IDCompositionDevice_Release(&object->IDCompositionDevice_iface);
++    if (SUCCEEDED(hr))
++        TRACE("Created timing-only device %p.\n", *device);
++    return hr;
+ }
+ 
+ HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)

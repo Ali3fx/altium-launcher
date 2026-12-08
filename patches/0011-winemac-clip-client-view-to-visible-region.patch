@@ -1,0 +1,150 @@
+winemac: Clip a child window's client surface view to the window's visible region.
+
+A client surface view is a Cocoa subview above everything Wine paints into the Mac
+window, so sibling child windows overlapping a Direct3D/Vulkan/OpenGL child window
+were covered by it. Altium Designer's slide-out side panels (Components, Properties)
+opened underneath the PCB view. Mask the view with the window's visible region,
+computed with sibling clipping, whenever the window layout changes.
+
+--- a/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 14:03:04
++++ b/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 14:03:04
+@@ -552,6 +552,7 @@
+ extern void macdrv_set_view_frame(macdrv_view v, CGRect rect);
+ extern void macdrv_set_view_superview(macdrv_view v, macdrv_view s, macdrv_window w, macdrv_view p, macdrv_view n);
+ extern void macdrv_set_view_hidden(macdrv_view v, bool hidden);
++extern void macdrv_set_view_visible_region(macdrv_view v, const CGRect *rects, int count);
+ extern void macdrv_add_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern void macdrv_remove_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern macdrv_metal_device macdrv_create_metal_device(void);
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:03:04
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:03:04
+@@ -3915,6 +3915,51 @@
+ }
+ 
+ /***********************************************************************
++ *              macdrv_set_view_visible_region
++ *
++ * Restrict what a view shows to a set of rectangles, given in the view's own
++ * coordinates (Wine units, origin top left). count < 0 removes the restriction;
++ * count == 0 shows nothing. The view takes a copy of the rectangles.
++ *
++ * A client view (Direct3D, Vulkan, OpenGL) is a subview drawn above everything Wine
++ * paints into the window, so other Windows child windows that overlap it were covered.
++ * Masking the view to its window's visible region lets them show through.
++ */
++void macdrv_set_view_visible_region(macdrv_view v, const CGRect *rects, int count)
++{
++@autoreleasepool
++{
++    WineContentView* view = (WineContentView*)v;
++    CGMutablePathRef path = NULL;
++    int i;
++
++    if (count >= 0)
++    {
++        path = CGPathCreateMutable();
++        for (i = 0; i < count; i++)
++            CGPathAddRect(path, NULL, cgrect_mac_from_win(rects[i]));
++    }
++
++    OnMainThreadAsync(^{
++        if (!path)
++            view.layer.mask = nil;
++        else
++        {
++            CAShapeLayer* mask = [CAShapeLayer layer];
++
++            mask.bounds = view.layer.bounds;
++            mask.position = CGPointMake(CGRectGetMidX(view.layer.bounds), CGRectGetMidY(view.layer.bounds));
++            mask.geometryFlipped = view.layer.geometryFlipped;
++            mask.fillColor = CGColorGetConstantColor(kCGColorBlack);
++            mask.path = path;
++            view.layer.mask = mask;
++            CGPathRelease(path);
++        }
++    });
++}
++}
++
++/***********************************************************************
+  *              macdrv_set_view_superview
+  *
+  * Move a view to a new superview and position it relative to its
+--- a/dlls/winemac.drv/window.c	2026-12-07 14:03:04
++++ b/dlls/winemac.drv/window.c	2026-12-07 14:03:38
+@@ -1183,7 +1183,65 @@
+         macdrv_dispose_view(surface->cocoa_view);
+     }
+ }
++
++/***********************************************************************
++ *              update_client_view_region
++ *
++ * Mask a client view to the visible region of its window, so that sibling windows
++ * above it (and siblings of its ancestors) are not covered by the view. frame is the
++ * view's frame, used only for its size.
++ */
++static void update_client_view_region(HWND hwnd, macdrv_view view, const RECT *frame)
++{
++    UINT dpi = NtUserGetDpiForWindow(hwnd);
++    POINT origin = { 0, 0 };
++    RGNDATA *data = NULL;
++    CGRect *rects = NULL;
++    int count = -1;                 /* no restriction unless we find one */
++    RECT client;
++    HRGN rgn;
++    DWORD size;
++    HDC hdc;
+ 
++    if (!NtUserGetClientRect(hwnd, &client, dpi) || client.right <= client.left || client.bottom <= client.top)
++        return;
++    NtUserMapWindowPoints(hwnd, 0, &origin, 1, dpi);
++
++    rgn = NtGdiCreateRectRgn(0, 0, 0, 0);
++    if ((hdc = NtUserGetDCEx(hwnd, 0, DCX_CACHE | DCX_CLIPSIBLINGS)))
++    {
++        if (NtGdiGetRandomRgn(hdc, rgn, SYSRGN) > 0 && (size = NtGdiGetRegionData(rgn, 0, NULL)) &&
++            (data = malloc(size)) && NtGdiGetRegionData(rgn, size, data))
++        {
++            const RECT *r = (const RECT *)data->Buffer;
++            /* the region is in screen coordinates; the view may use a different scale */
++            double sx = (double)(frame->right - frame->left) / (client.right - client.left);
++            double sy = (double)(frame->bottom - frame->top) / (client.bottom - client.top);
++            DWORD i;
++
++            if (data->rdh.nCount == 1 && r[0].left - origin.x <= client.left && r[0].top - origin.y <= client.top &&
++                r[0].right - origin.x >= client.right && r[0].bottom - origin.y >= client.bottom)
++                count = -1;         /* fully visible */
++            else if ((rects = malloc(max(data->rdh.nCount, 1) * sizeof(*rects))))
++            {
++                count = data->rdh.nCount;
++                for (i = 0; i < data->rdh.nCount; i++)
++                    rects[i] = CGRectMake((r[i].left - origin.x) * sx, (r[i].top - origin.y) * sy,
++                                          (r[i].right - r[i].left) * sx, (r[i].bottom - r[i].top) * sy);
++            }
++        }
++        NtUserReleaseDC(hwnd, hdc);
++    }
++    NtGdiDeleteObjectApp(rgn);
++
++    if (count < 0) TRACE("hwnd %p fully visible\n", hwnd);
++    else TRACE("hwnd %p clipped to %d rect(s), first %s\n", hwnd, count,
++               count ? wine_dbgstr_cgrect(rects[0]) : "none");
++    macdrv_set_view_visible_region(view, rects, count);
++    free(rects);
++    free(data);
++}
++
+ static void macdrv_client_surface_update(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+@@ -1219,6 +1277,9 @@
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+     release_win_data(data);
++
++    /* Only child windows can be overlapped by siblings inside the same Mac window. */
++    if (toplevel != hwnd) update_client_view_region(hwnd, surface->cocoa_view, &rect);
+ }
+ 
+ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc)

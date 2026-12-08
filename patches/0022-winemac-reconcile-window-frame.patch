@@ -1,0 +1,114 @@
+--- a/dlls/winemac.drv/cocoa_window.h	2026-12-07 17:36:38
++++ b/dlls/winemac.drv/cocoa_window.h	2026-12-07 17:36:57
+@@ -81,6 +81,10 @@
+ 
+     BOOL ignore_windowDeminiaturize;
+     BOOL ignore_windowResize;
++    /* what Wine last asked for and was last told, as content rects, to notice
++       a frame the system changed behind both our backs */
++    NSRect lastFrameSetByWine, lastFramePostedToWine;
++    int frameReconcileTries;
+     BOOL fakingClose;
+ 
+     CAShapeLayer* contentViewMaskLayer;
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 17:36:38
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 17:36:57
+@@ -1991,6 +1991,9 @@
+            in the queue. */
+         [queue discardEventsMatchingMask:event_mask_for_type(WINDOW_FRAME_CHANGED)
+                                forWindow:self];
++        lastFramePostedToWine = NSZeroRect;   /* whatever was pending is gone */
++        lastFrameSetByWine = contentRect;
++        [self scheduleFrameReconcile];
+ 
+         if (!NSIsEmptyRect(contentRect))
+         {
+@@ -2240,6 +2243,57 @@
+         event->window_frame_changed.skip_size_move_loop = skipSizeMove;
+         [queue postEvent:event];
+         macdrv_release_event(event);
++
++        lastFramePostedToWine = frame;
++        [self scheduleFrameReconcile];
++    }
++
++    /* The window's frame can end up different from what Wine believes it is: the
++       system resizes the window on its own (tiling, snapping, a screen change)
++       while Wine is still answering an earlier step, Wine's answer discards the
++       pending notification, and the system does not honour the stale frame Wine
++       sends back.  The window is then larger or smaller than what the program
++       drew for.  A little after the last frame traffic, compare the real frame
++       with what Wine asked for and with what it was told, and if it is neither,
++       tell Wine again. */
++    static BOOL wine_rects_close(NSRect a, NSRect b)
++    {
++        return fabs(NSMinX(a) - NSMinX(b)) < 1.5 && fabs(NSMinY(a) - NSMinY(b)) < 1.5 &&
++               fabs(NSWidth(a) - NSWidth(b)) < 1.5 && fabs(NSHeight(a) - NSHeight(b)) < 1.5;
++    }
++
++    - (void) scheduleFrameReconcile
++    {
++        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reconcileFrameWithWine) object:nil];
++        [self performSelector:@selector(reconcileFrameWithWine)
++                   withObject:nil
++                   afterDelay:0.4
++                      inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
++    }
++
++    - (void) reconcileFrameWithWine
++    {
++        NSRect content, flipped;
++
++        if (self.closing || ![self isOrderedIn] || [self isMiniaturized]) return;
++        if ([self inLiveResize] || enteringFullScreen || exitingFullScreen || ignore_windowResize)
++        {
++            [self scheduleFrameReconcile];
++            return;
++        }
++
++        /* lastFrameSetByWine is in Cocoa's bottom-up space, lastFramePostedToWine in
++           Wine's top-down one */
++        content = [self contentRectForFrameRect:self.frame];
++        flipped = content;
++        [[WineApplicationController sharedController] flipRect:&flipped];
++        if (wine_rects_close(content, lastFrameSetByWine) || wine_rects_close(flipped, lastFramePostedToWine))
++        {
++            frameReconcileTries = 0;
++            return;
++        }
++        if (frameReconcileTries++ >= 3) return;
++        [self windowDidResize:nil skipSizeMove:TRUE];
+     }
+ 
+     - (void) updateForCursorClipping
+--- a/dlls/winemac.drv/window.c	2026-12-07 17:36:38
++++ b/dlls/winemac.drv/window.c	2026-12-07 17:36:57
+@@ -1970,6 +1970,28 @@
+         NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
+         if (send_sizemove)
+             send_message(hwnd, WM_EXITSIZEMOVE, 0, 0);
++
++        /* The program may not have taken the frame as given (it clamps or keeps
++           its size).  Then nothing changed for sync_window_position() to send
++           back, and the Cocoa window would stay at a frame the program is not
++           laid out for.  Outside a live resize, where the sizes are negotiated
++           step by step, make the Cocoa window follow what the program settled on. */
++        if (!event->window_frame_changed.in_resize && !event->window_frame_changed.fullscreen &&
++            (data = get_win_data(hwnd)))
++        {
++            RECT asked = rect_from_cgrect(event->window_frame_changed.frame);
++
++            if (data->cocoa_window && data->on_screen && !data->minimized &&
++                !EqualRect(&data->rects.visible, &asked))
++            {
++                CGRect frame = cgrect_from_rect(data->rects.visible);
++
++                TRACE("win %p kept %s instead of %s, telling Cocoa\n", hwnd,
++                      wine_dbgstr_rect(&data->rects.visible), wine_dbgstr_rect(&asked));
++                macdrv_set_cocoa_window_frame(data->cocoa_window, &frame);
++            }
++            release_win_data(data);
++        }
+     }
+ }
+ 

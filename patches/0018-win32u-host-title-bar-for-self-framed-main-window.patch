@@ -1,0 +1,54 @@
+--- a/dlls/win32u/window.c	2026-12-07 16:18:52
++++ b/dlls/win32u/window.c	2026-12-07 16:19:05
+@@ -2058,7 +2058,21 @@
+     if (shape) NtGdiDeleteObjectApp( shape );
+     release_win_ptr( win );
+ }
++
+ 
++/* A program's main window whose title bar the program draws itself: a resizable,
++ * captioned application window whose client area covers the whole window. */
++static BOOL is_self_framed_app_window( HWND hwnd, UINT style, UINT ex_style )
++{
++    static int enabled = -1;
++    const UINT wanted = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
++
++    if (enabled < 0) enabled = !getenv( "WINE_KEEP_PROGRAM_TITLE_BAR" );
++    if (!enabled) return FALSE;
++    if ((style & wanted) != wanted || (style & (WS_CHILD | WS_MINIMIZE))) return FALSE;
++    if (!(ex_style & WS_EX_APPWINDOW) || (ex_style & (WS_EX_TOOLWINDOW | WS_EX_LAYERED))) return FALSE;
++    return !get_window_relative( hwnd, GW_OWNER );
++}
+ 
+ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
+ {
+@@ -2066,7 +2080,28 @@
+     RECT visible_rect, rect = {0};
+ 
+     if (get_present_rect( hwnd, &rect, get_thread_dpi() )) return rect;
+-    if (IsRectEmpty( &rects->window ) || EqualRect( &rects->window, &rects->client ) || shaped || !decorated_mode) return rects->window;
++    if (IsRectEmpty( &rects->window ) || shaped || !decorated_mode) return rects->window;
++    if (EqualRect( &rects->window, &rects->client ))
++    {
++        /* The program draws its own frame, so normally the window gets no host
++         * decorations.  Such a main window is typically decorated by the host
++         * once it is maximized, because the program then insets its client area:
++         * the title bar it draws ends up outside the visible rect and the host's
++         * takes its place.  Without the following the same window turns into a
++         * bare, borderless one whenever it is not maximized - a different look,
++         * and moves and resizes that the host cannot do natively.  Hide the
++         * program's title bar row in this state too, so the host decorates it. */
++        if (!is_self_framed_app_window( hwnd, style, ex_style )) return rects->window;
++        if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) return rects->window;
++        if (!(style_mask & WS_CAPTION)) return rects->window;
++        if (!NtUserAdjustWindowRect( &rect, style & style_mask, FALSE, ex_style & ex_style_mask, dpi )) return rects->window;
++        visible_rect = rects->window;
++        visible_rect.top += rect.left - rect.top;   /* caption height without the frame */
++        if (visible_rect.top >= visible_rect.bottom) return rects->window;
++        TRACE( "hwnd %p draws its own title bar, rects %s -> visible_rect %s\n", hwnd,
++               debugstr_window_rects( rects ), wine_dbgstr_rect( &visible_rect ) );
++        return visible_rect;
++    }
+     if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) return rects->window;
+     if (!NtUserAdjustWindowRect( &rect, style & style_mask, FALSE, ex_style & ex_style_mask, dpi )) return rects->window;
+ 

@@ -1,0 +1,86 @@
+dwrite: Cache glyph bitmaps and bounding boxes for transformed text.
+
+The per-font-face glyph cache was bypassed whenever a transform was set, so text
+drawn through a scaled Direct2D transform asked FreeType for every glyph's box and
+bitmap on every draw. Altium Designer's schematic view is such a case at any zoom
+other than 100%: about 530 us per label, 88% of a 120 ms repaint. Key the cache by
+the 2x2 transform as well and raise its size limit from 32 KB to 2 MB.
+
+--- a/dlls/dwrite/font.c	2026-12-07 13:50:33
++++ b/dlls/dwrite/font.c	2026-12-07 13:50:46
+@@ -49,6 +49,7 @@
+     float size;
+     unsigned short glyph;
+     unsigned short mode;
++    MATRIX_2X2 m;   /* glyph transform; identity for untransformed text */
+ };
+ 
+ struct cache_entry
+@@ -126,7 +127,7 @@
+ static int fontface_get_glyph_advance(struct dwrite_fontface *fontface, float fontsize, unsigned short glyph,
+         unsigned short mode, BOOL *has_contours)
+ {
+-    struct cache_key key = { .size = fontsize, .glyph = glyph, .mode = mode };
++    struct cache_key key = { .size = fontsize, .glyph = glyph, .mode = mode, .m = { 1.0f, 0.0f, 0.0f, 1.0f } };
+     struct get_glyph_advance_params params;
+     struct cache_entry *entry;
+     unsigned int value;
+@@ -168,14 +169,14 @@
+     params.emsize = bitmap->emsize;
+     matrix_2x2_from_dwrite_matrix(&params.m, bitmap->m ? bitmap->m : &identity);
+ 
++    /* Transformed glyphs are cached as well, keyed by the transform. They used to bypass
++     * the cache: zoomed text (a schematic view at anything but 100%) then cost two
++     * FreeType calls per glyph on every repaint, about 650 us per short label under
++     * Rosetta against 28 us untransformed. */
++    key.m = params.m;
++
+     EnterCriticalSection(&fontface->cs);
+-    /* For now bypass cache for transformed cases. */
+-    if (bitmap->m && memcmp(&params.m, &identity_2x2, sizeof(params.m)))
+-    {
+-        params.bbox = &bitmap->bbox;
+-        UNIX_CALL(get_glyph_bbox, &params);
+-    }
+-    else if ((entry = fontface_get_cache_entry(fontface, 0, &key)))
++    if ((entry = fontface_get_cache_entry(fontface, 0, &key)))
+     {
+         if (!entry->has_bbox)
+         {
+@@ -217,13 +218,10 @@
+     params.is_1bpp = is_1bpp;
+     matrix_2x2_from_dwrite_matrix(&params.m, bitmap->m ? bitmap->m : &identity);
+ 
++    key.m = params.m;
++
+     EnterCriticalSection(&fontface->cs);
+-    /* For now bypass cache for transformed cases. */
+-    if (bitmap->m && memcmp(&params.m, &identity_2x2, sizeof(params.m)))
+-    {
+-        UNIX_CALL(get_glyph_bitmap, &params);
+-    }
+-    else if ((entry = fontface_get_cache_entry(fontface, bitmap_size, &key)))
++    if ((entry = fontface_get_cache_entry(fontface, bitmap_size, &key)))
+     {
+         if (entry->has_bitmap)
+         {
+@@ -257,6 +255,10 @@
+     if (key->size != key2->size) return key->size < key2->size ? -1 : 1;
+     if (key->glyph != key2->glyph) return (int)key->glyph - (int)key2->glyph;
+     if (key->mode != key2->mode) return (int)key->mode - (int)key2->mode;
++    if (key->m.m11 != key2->m.m11) return key->m.m11 < key2->m.m11 ? -1 : 1;
++    if (key->m.m12 != key2->m.m12) return key->m.m12 < key2->m.m12 ? -1 : 1;
++    if (key->m.m21 != key2->m.m21) return key->m.m21 < key2->m.m21 ? -1 : 1;
++    if (key->m.m22 != key2->m.m22) return key->m.m22 < key2->m.m22 ? -1 : 1;
+     return 0;
+ }
+ 
+@@ -264,7 +266,7 @@
+ {
+     wine_rb_init(&fontface->cache.tree, fontface_cache_compare);
+     list_init(&fontface->cache.mru);
+-    fontface->cache.max_size = 0x8000;
++    fontface->cache.max_size = 0x200000;   /* was 0x8000; zoomed glyph bitmaps are cached too now */
+ }
+ 
+ static void fontface_cache_clear(struct dwrite_fontface *fontface)

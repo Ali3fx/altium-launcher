@@ -1,0 +1,21 @@
+start: don't overflow the stack on a URL longer than MAX_PATH.
+
+search_path() copies the last path component of its argument into a MAX_PATH
+buffer without checking its length. 'cmd /c start <url>' with a long URL, which
+is how Altium's Authorizer.exe opens its OAuth sign-in page, overflows the
+buffer and start.exe dies before the browser is launched.
+
+--- a/programs/start/start.c	2026-12-07 10:44:53
++++ b/programs/start/start.c	2026-12-07 10:44:53
+@@ -302,6 +302,11 @@
+         GetFullPathNameW(firstParam, ARRAY_SIZE(pathtosearch), pathtosearch, NULL);
+         lastSlash = wcsrchr(pathtosearch, '\\');
+         if (lastSlash && wcschr(lastSlash, '.') != NULL) extensionsupplied = TRUE;
++        /* A long URL (an OAuth sign-in link, say) is not a file to search for,
++           and its last component does not fit in stemofsearch. */
++        if (!lastSlash || lstrlenW(lastSlash+1) >= MAX_PATH) {
++            return FALSE;
++        }
+         lstrcpyW(stemofsearch, lastSlash+1);
+ 
+         /* Reduce pathtosearch to a path with trailing '\' to support c:\a.bat and

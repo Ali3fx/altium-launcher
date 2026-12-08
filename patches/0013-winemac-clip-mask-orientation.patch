@@ -1,0 +1,58 @@
+winemac: Fix the client view clip mask being mirrored top to bottom.
+
+The mask rectangles were given to the layer in the view's top-left coordinates with
+the mask's geometryFlipped copied from the layer. The result was upside down: a hole
+for a child window near the top of a Direct3D view appeared near the bottom (Altium
+Designer: a dark bar shaped like the Active Bar at the bottom of the document, and no
+Active Bar at the top). Convert each rectangle with -[NSView convertRectToLayer:].
+
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:30:02
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:30:02
+@@ -3930,31 +3930,37 @@
+ @autoreleasepool
+ {
+     WineContentView* view = (WineContentView*)v;
+-    CGMutablePathRef path = NULL;
+-    int i;
++    CGRect *copy = NULL;
+ 
+-    if (count >= 0)
++    if (count > 0)
+     {
+-        path = CGPathCreateMutable();
+-        for (i = 0; i < count; i++)
+-            CGPathAddRect(path, NULL, cgrect_mac_from_win(rects[i]));
++        if (!(copy = malloc(count * sizeof(*copy)))) return;
++        memcpy(copy, rects, count * sizeof(*copy));
+     }
+ 
+     OnMainThreadAsync(^{
+-        if (!path)
++        if (count < 0)
+             view.layer.mask = nil;
+         else
+         {
+             CAShapeLayer* mask = [CAShapeLayer layer];
++            CGMutablePathRef path = CGPathCreateMutable();
++            int i;
+ 
+-            mask.bounds = view.layer.bounds;
+-            mask.position = CGPointMake(CGRectGetMidX(view.layer.bounds), CGRectGetMidY(view.layer.bounds));
+-            mask.geometryFlipped = view.layer.geometryFlipped;
++            /* The rectangles are in the view's coordinates, origin top left. Let AppKit
++             * convert them to the layer's coordinates: whether a flipped view's layer is
++             * itself flipped is AppKit's business, and guessing it mirrored the mask
++             * top to bottom. */
++            for (i = 0; i < count; i++)
++                CGPathAddRect(path, NULL, NSRectToCGRect([view convertRectToLayer:NSRectFromCGRect(cgrect_mac_from_win(copy[i]))]));
++
++            mask.frame = view.layer.bounds;
+             mask.fillColor = CGColorGetConstantColor(kCGColorBlack);
+             mask.path = path;
+             view.layer.mask = mask;
+             CGPathRelease(path);
+         }
++        free(copy);
+     });
+ }
+ }

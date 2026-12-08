@@ -1,0 +1,25 @@
+--- a/dlls/win32u/window.c	2026-12-07 17:50:17
++++ b/dlls/win32u/window.c	2026-12-07 17:50:17
+@@ -2765,6 +2765,22 @@
+         if (!(hdc = NtGdiCreateCompatibleDC( 0 ))) goto done;
+         window_surface_lock( surface );
+         NtGdiSelectBitmap( hdc, surface->color_bitmap );
++
++        /* The surface is larger than the window (its size is rounded up) and the
++         * driver creates it filled with an opaque background colour.  A driver may
++         * show a little more of it than the window - the Mac driver rounds a
++         * window with an odd pixel size up to whole points on a Retina display -
++         * and that margin then shows as opaque lines along the right and bottom
++         * edges of a window that is otherwise transparent.  Make it transparent. */
++        if (!dirty)
++        {
++            if (surface_rect.right > rect.right)
++                NtGdiPatBlt( hdc, rect.right, surface_rect.top, surface_rect.right - rect.right,
++                             surface_rect.bottom - surface_rect.top, BLACKNESS );
++            if (surface_rect.bottom > rect.bottom)
++                NtGdiPatBlt( hdc, surface_rect.left, rect.bottom, surface_rect.right - surface_rect.left,
++                             surface_rect.bottom - rect.bottom, BLACKNESS );
++        }
+ 
+         if (dirty) intersect_rect( &rect, &rect, dirty );
+         NtGdiPatBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, BLACKNESS );

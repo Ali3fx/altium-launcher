@@ -1,0 +1,465 @@
+diff -u -r a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-08 13:16:04
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-08 13:36:51
+@@ -24,6 +24,7 @@
+ #import <CoreVideo/CoreVideo.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/QuartzCore.h>
++#import <objc/runtime.h>
+ #include <dlfcn.h>
+ 
+ #import "cocoa_window.h"
+@@ -3960,6 +3961,108 @@
+ 
+     return (macdrv_view)view;
+ }
++}
++
++/***********************************************************************
++ *              Views shown in another process's window
++ *
++ * A window can belong to one process while its top-level window, and so the Mac window
++ * that shows it, belongs to another. Microsoft Edge WebView2 (Altium Designer's Home page)
++ * works that way: its GPU process draws with Direct3D into a child window of the host's
++ * window. Core Animation can show one process's layers inside another process's window:
++ * the drawing process puts them in a CAContext and passes its id; the host shows them
++ * with a CALayerHost (Chromium's GPU process works the same way). Both classes are
++ * private, so they are declared here and looked up by name.
++ */
++@interface NSObject (WineCAContext)
+++ (id) contextWithCGSConnection:(uint32_t)connection options:(NSDictionary*)options;
++- (uint32_t) contextId;
++- (void) setLayer:(CALayer*)layer;
++- (void) setContextId:(uint32_t)contextId;
++@end
++
++static const char wine_remote_context_key;
++
++/***********************************************************************
++ *              macdrv_view_export
++ *
++ * Publish a view's layers (with its Metal view, if any) for another process to show.
++ * Returns the id to pass to macdrv_create_remote_view() there, or 0 if Core Animation
++ * offers no way to do it. The context lives as long as the view.
++ */
++unsigned int macdrv_view_export(macdrv_view v)
++{
++@autoreleasepool
++{
++    WineContentView* view = (WineContentView*)v;
++    __block unsigned int context_id = 0;
++
++    OnMainThread(^{
++        static uint32_t (*main_connection)(void);
++        Class context_class = NSClassFromString(@"CAContext");
++        id context = objc_getAssociatedObject(view, &wine_remote_context_key);
++
++        if (!main_connection) main_connection = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
++        if (!context && context_class && main_connection &&
++            [context_class respondsToSelector:@selector(contextWithCGSConnection:options:)])
++        {
++            context = [context_class contextWithCGSConnection:main_connection()
++                                                      options:@{ @"kCAContextCIFilterBehavior" : @"ignore" }];
++            if (context)
++            {
++                /* the view may have been in a window of ours before its window was
++                   moved into another process's window */
++                [view removeFromSuperview];
++                [view setFrameOrigin:NSZeroPoint];
++                [view setHidden:NO];
++                [context setLayer:view.layer];
++                objc_setAssociatedObject(view, &wine_remote_context_key, context, OBJC_ASSOCIATION_RETAIN);
++            }
++        }
++        if (context) context_id = [context contextId];
++    });
++
++    return context_id;
++}
++}
++
++/***********************************************************************
++ *              macdrv_create_remote_view
++ *
++ * Creates a view that shows the layers another process published with
++ * macdrv_view_export(). It is an ordinary view (frame, superview, hidden state and
++ * visible region all work as for other views) holding a CALayerHost that fills it.
++ */
++macdrv_view macdrv_create_remote_view(CGRect rect, unsigned int context_id)
++{
++    WineContentView* view = (WineContentView*)macdrv_create_view(rect);
++
++    OnMainThread(^{
++        Class host_class = NSClassFromString(@"CALayerHost");
++        CALayer* host;
++
++        if (!host_class) return;
++        host = [[[host_class alloc] init] autorelease];
++        [(id)host setContextId:context_id];
++        host.frame = view.layer.bounds;
++        host.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
++        host.name = @"WineRemoteHost";
++        [view.layer addSublayer:host];
++    });
++
++    return (macdrv_view)view;
++}
++
++void macdrv_set_remote_view_context(macdrv_view v, unsigned int context_id)
++{
++    WineContentView* view = (WineContentView*)v;
++
++    OnMainThreadAsync(^{
++        CALayer* layer;
++        for (layer in view.layer.sublayers)
++            if ([layer.name isEqualToString:@"WineRemoteHost"])
++                [(id)layer setContextId:context_id];
++    });
+ }
+ 
+ /***********************************************************************
+diff -u -r a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h	2026-12-08 13:16:04
++++ b/dlls/winemac.drv/macdrv.h	2026-12-08 13:36:51
+@@ -100,6 +100,7 @@
+ {
+     WM_MACDRV_SET_WIN_REGION = WM_WINE_FIRST_DRIVER_MSG,
+     WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS,
++    WM_MACDRV_REMOTE_VIEW,      /* wp: child window, lp: Core Animation context id (0: gone); wp 0: re-place all */
+ };
+ 
+ struct macdrv_thread_data
+@@ -207,6 +208,8 @@
+     macdrv_metal_view     metal_view;
+     unsigned int          replaces_view : 1;  /* takes over from the window's current view on its first present */
+     unsigned int          shown : 1;          /* the view was on screen at the last update */
++    unsigned int          foreign : 1;        /* the top-level window belongs to another process */
++    unsigned int          context_id;         /* foreign: id of the published layers, 0 until published */
+ };
+ 
+ static inline struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client)
+diff -u -r a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+--- a/dlls/winemac.drv/macdrv_cocoa.h	2026-12-08 13:16:04
++++ b/dlls/winemac.drv/macdrv_cocoa.h	2026-12-08 13:36:51
+@@ -556,6 +556,9 @@
+ extern void macdrv_set_view_visible_region(macdrv_view v, const CGRect *rects, int count);
+ extern void macdrv_view_release_metal_view_later(macdrv_metal_view v);
+ extern void macdrv_set_view_hidden_later(macdrv_view v, int ms);
++extern unsigned int macdrv_view_export(macdrv_view v);
++extern macdrv_view macdrv_create_remote_view(CGRect rect, unsigned int context_id);
++extern void macdrv_set_remote_view_context(macdrv_view v, unsigned int context_id);
+ extern void macdrv_add_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern void macdrv_remove_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern macdrv_metal_device macdrv_create_metal_device(void);
+diff -u -r a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+--- a/dlls/winemac.drv/window.c	2026-12-08 13:16:04
++++ b/dlls/winemac.drv/window.c	2026-12-08 13:36:51
+@@ -1255,6 +1255,200 @@
+ }
+ 
+ /***********************************************************************
++ *              Client views of windows whose top-level window is in another process
++ *
++ * Microsoft Edge WebView2 (Altium Designer's Home page) draws in its own processes:
++ * its GPU process presents with Direct3D to a child window of the host program's
++ * window. A Mac view can only be shown in the Mac window of the process that owns the
++ * top-level window, so nothing appeared. Now the drawing process publishes the view's
++ * layers (macdrv_view_export) and posts WM_MACDRV_REMOTE_VIEW with their id to the
++ * top-level window. Its owner shows them in a remote view that is placed, clipped,
++ * shown and hidden like its own client views: it registers a client surface of its own
++ * for the foreign child, so the usual update on every window position change in the
++ * top-level window keeps it in place. Drawing processes also post a re-place request
++ * (child 0) whenever one of their windows inside the top-level window moves.
++ */
++static BOOL toplevel_is_foreign(HWND hwnd)
++{
++    HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++    DWORD pid = 0;
++
++    if (!toplevel || toplevel == hwnd) return FALSE;
++    NtUserGetWindowThread(toplevel, &pid);
++    return pid && pid != GetCurrentProcessId();
++}
++
++static void post_remote_view(HWND hwnd, unsigned int context_id)
++{
++    HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++
++    TRACE("hwnd %p context %u -> top-level %p\n", hwnd, context_id, toplevel);
++    if (toplevel) NtUserPostMessage(toplevel, WM_MACDRV_REMOTE_VIEW, (WPARAM)hwnd, context_id);
++}
++
++/* drawing side: the published context currently shown for each foreign window */
++static pthread_mutex_t remote_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct { HWND hwnd; unsigned int context_id; } published[64];
++
++static BOOL set_published(HWND hwnd, unsigned int context_id)
++{
++    BOOL changed = TRUE;
++    int i, free_slot = -1;
++
++    pthread_mutex_lock(&remote_mutex);
++    for (i = 0; i < ARRAY_SIZE(published); i++)
++    {
++        if (published[i].hwnd == hwnd) break;
++        if (!published[i].hwnd && free_slot < 0) free_slot = i;
++    }
++    if (i < ARRAY_SIZE(published)) changed = published[i].context_id != context_id;
++    else i = free_slot;
++    if (i >= 0)
++    {
++        published[i].hwnd = context_id ? hwnd : NULL;
++        published[i].context_id = context_id;
++    }
++    pthread_mutex_unlock(&remote_mutex);
++    return changed;
++}
++
++static unsigned int get_published(HWND hwnd)
++{
++    unsigned int context_id = 0;
++    int i;
++
++    pthread_mutex_lock(&remote_mutex);
++    for (i = 0; i < ARRAY_SIZE(published); i++)
++        if (published[i].hwnd == hwnd) context_id = published[i].context_id;
++    pthread_mutex_unlock(&remote_mutex);
++    return context_id;
++}
++
++/* host side */
++struct macdrv_remote_surface
++{
++    struct client_surface client;
++    macdrv_view           view;
++    unsigned int          context_id;
++};
++
++static struct macdrv_remote_surface *remote_surfaces[64];
++
++static void update_client_view_region(HWND hwnd, macdrv_view view, const RECT *frame);
++
++static void remote_surface_update(struct client_surface *client)
++{
++    struct macdrv_remote_surface *surface = CONTAINING_RECORD(client, struct macdrv_remote_surface, client);
++    HWND hwnd = client->hwnd, toplevel;
++    struct macdrv_win_data *data;
++    BOOL visible;
++    RECT rect;
++
++    if (!hwnd || !surface->view) return;
++    visible = NtUserIsWindow(hwnd) && NtUserIsWindowVisible(hwnd);
++    TRACE("hwnd %p context %u %s\n", hwnd, surface->context_id, visible ? "shown" : "hidden");
++    macdrv_set_view_hidden(surface->view, !visible);
++    if (!visible) return;
++
++    toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++    NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
++    NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
++
++    if (!(data = get_win_data(toplevel))) return;
++    OffsetRect(&rect, data->rects.client.left - data->rects.visible.left, data->rects.client.top - data->rects.visible.top);
++    macdrv_set_view_frame(surface->view, cgrect_from_rect(rect));
++    macdrv_set_view_superview(surface->view, data->client_view, data->cocoa_window, NULL, NULL);
++    release_win_data(data);
++
++    update_client_view_region(hwnd, surface->view, &rect);
++}
++
++static void remote_surface_detach(struct client_surface *client)
++{
++    struct macdrv_remote_surface *surface = CONTAINING_RECORD(client, struct macdrv_remote_surface, client);
++    int i;
++
++    TRACE("hwnd %p context %u\n", client->hwnd, surface->context_id);
++    pthread_mutex_lock(&remote_mutex);
++    for (i = 0; i < ARRAY_SIZE(remote_surfaces); i++)
++        if (remote_surfaces[i] == surface) remote_surfaces[i] = NULL;
++    pthread_mutex_unlock(&remote_mutex);
++    if (surface->view) macdrv_dispose_view(surface->view);
++    surface->view = NULL;
++}
++
++static void remote_surface_destroy(struct client_surface *client) { }
++static void remote_surface_present(struct client_surface *client, HDC hdc) { }
++
++static const struct client_surface_funcs remote_surface_funcs =
++{
++    .destroy = remote_surface_destroy,
++    .detach = remote_surface_detach,
++    .update = remote_surface_update,
++    .present = remote_surface_present,
++};
++
++/* WM_MACDRV_REMOTE_VIEW, in the process that owns the top-level window */
++static void handle_remote_view(HWND toplevel, HWND child, unsigned int context_id)
++{
++    struct macdrv_remote_surface *surface = NULL, *list[ARRAY_SIZE(remote_surfaces)];
++    int i, count = 0;
++
++    TRACE("top-level %p child %p context %u\n", toplevel, child, context_id);
++
++    pthread_mutex_lock(&remote_mutex);
++    for (i = 0; i < ARRAY_SIZE(remote_surfaces); i++)
++    {
++        if (!remote_surfaces[i]) continue;
++        if (child && remote_surfaces[i]->client.hwnd == child) surface = remote_surfaces[i];
++        if (!child && NtUserGetAncestor(remote_surfaces[i]->client.hwnd, GA_ROOT) == toplevel)
++        {
++            client_surface_add_ref(&remote_surfaces[i]->client);
++            list[count++] = remote_surfaces[i];
++        }
++    }
++    if (surface) client_surface_add_ref(&surface->client);
++    pthread_mutex_unlock(&remote_mutex);
++
++    if (!child)  /* something moved in a drawing process: re-place all */
++    {
++        for (i = 0; i < count; i++)
++        {
++            client_surface_update(&list[i]->client);
++            client_surface_release(&list[i]->client);
++        }
++        return;
++    }
++
++    if (surface && !context_id)  /* gone: drop our reference and the one from creation */
++    {
++        client_surface_release(&surface->client);
++        client_surface_release(&surface->client);
++        return;
++    }
++    if (!surface && context_id && NtUserIsWindow(child) && NtUserGetAncestor(child, GA_ROOT) == toplevel)
++    {
++        if (!(surface = client_surface_create(sizeof(*surface), &remote_surface_funcs, child))) return;
++        surface->context_id = context_id;
++        surface->view = macdrv_create_remote_view(CGRectZero, context_id);
++        pthread_mutex_lock(&remote_mutex);
++        for (i = 0; i < ARRAY_SIZE(remote_surfaces); i++)
++            if (!remote_surfaces[i]) { remote_surfaces[i] = surface; break; }
++        pthread_mutex_unlock(&remote_mutex);
++        if (i == ARRAY_SIZE(remote_surfaces)) { client_surface_release(&surface->client); return; }
++        client_surface_add_ref(&surface->client);
++    }
++    if (!surface) return;
++    if (context_id != surface->context_id)
++    {
++        surface->context_id = context_id;
++        macdrv_set_remote_view_context(surface->view, context_id);
++    }
++    client_surface_update(&surface->client);
++    client_surface_release(&surface->client);
++}
++
++/***********************************************************************
+  *              clear_under_client_view
+  *
+  * A client view (Direct3D, Vulkan, OpenGL) covers its window, so whatever Wine holds
+@@ -1301,10 +1495,22 @@
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    if (surface->foreign)
++    {
++        /* tell the host the view is gone, unless a newer one has taken its place */
++        if (surface->context_id && get_published(client->hwnd) == surface->context_id)
++        {
++            set_published(client->hwnd, 0);
++            post_remote_view(client->hwnd, 0);
++        }
++        if (surface->cocoa_view) macdrv_dispose_view(surface->cocoa_view);
++        surface->cocoa_view = NULL;
++        return;
++    }
++
+     if (surface->cocoa_view)
+     {
+         struct macdrv_win_data *data;
+-
+         BOOL was_current = FALSE;
+ 
+         if ((data = get_win_data(client->hwnd)))
+@@ -1391,6 +1597,29 @@
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    /* A window can be created on its own and put into another process's window later
++     * (Chromium's "Intermediate D3D Window" is), so look again on every update. */
++    if (!surface->foreign && toplevel_is_foreign(hwnd))
++    {
++        TRACE("hwnd %p is now inside another process's window\n", hwnd);
++        surface->foreign = 1;
++    }
++    if (surface->foreign)
++    {
++        /* Size the published layers to the window; the host places and clips them. */
++        NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
++        macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(rect));
++        if (!surface->context_id)
++        {
++            surface->context_id = macdrv_view_export(surface->cocoa_view);
++            TRACE("hwnd %p published as context %u\n", hwnd, surface->context_id);
++            if (surface->context_id) set_published(hwnd, surface->context_id);
++        }
++        if (surface->context_id && get_published(hwnd) == surface->context_id)
++            post_remote_view(hwnd, surface->context_id);
++        return;
++    }
++
+     /* The view has to disappear with its window. Nothing hid it when the window, or an
+      * ancestor such as a tab page, was hidden, so a Direct3D view stayed drawn over
+      * whatever was shown in its place: with DXMT, Altium Designer's PCB view covered the
+@@ -1430,6 +1659,15 @@
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    if (surface->foreign)
++    {
++        if (!surface->context_id) surface->context_id = macdrv_view_export(surface->cocoa_view);
++        TRACE("hwnd %p published as context %u\n", surface->client.hwnd, surface->context_id);
++        if (surface->context_id && set_published(surface->client.hwnd, surface->context_id))
++            post_remote_view(surface->client.hwnd, surface->context_id);
++        return;
++    }
++
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+     if (data->client_view != surface->cocoa_view)
+     {
+@@ -1464,6 +1702,15 @@
+     NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
+ 
+     surface = client_surface_create(sizeof(*surface), &macdrv_client_surface_funcs, hwnd);
++    if (surface && toplevel_is_foreign(hwnd))
++    {
++        surface->foreign = 1;
++        OffsetRect(&rect, -rect.left, -rect.top);
++        surface->cocoa_view = macdrv_create_view(cgrect_from_rect(rect));
++        macdrv_client_surface_update(&surface->client);
++        macdrv_client_surface_present(&surface->client, 0);
++        return surface;
++    }
+     surface->cocoa_view = macdrv_create_view(cgrect_from_rect(rect));
+     macdrv_set_view_hidden(surface->cocoa_view, TRUE);
+ 
+@@ -1882,6 +2129,9 @@
+         activate_on_following_focus();
+         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
+         return 0;
++    case WM_MACDRV_REMOTE_VIEW:
++        handle_remote_view(hwnd, (HWND)wp, (unsigned int)lp);
++        return 0;
+     }
+ 
+     FIXME("unrecognized window msg %x hwnd %p wp %lx lp %lx\n", msg, hwnd, (unsigned long)wp, lp);
+@@ -1946,6 +2196,11 @@
+     struct macdrv_win_data *data;
+     unsigned int new_style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
+     struct window_rects old_rects;
++
++    /* A window of ours inside another process's top-level window moved: that process
++     * may be showing our client views and has to re-place them. */
++    if (toplevel_is_foreign(hwnd))
++        NtUserPostMessage(NtUserGetAncestor(hwnd, GA_ROOT), WM_MACDRV_REMOTE_VIEW, 0, 0);
+ 
+     if (!(data = get_win_data(hwnd))) return;
+ 

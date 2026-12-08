@@ -1,0 +1,62 @@
+user32: Add InheritWindowMonitor and GetPointerFrameInfoHistory stubs.
+
+Altium Designer's X2.exe (Delphi VCL) delay-loads user32!InheritWindowMonitor.
+With the export missing, showing some forms raises 0xC06D007F and the form
+never opens. AdvSch.dll delay-loads GetPointerFrameInfoHistory the same way.
+
+--- a/dlls/user32/misc.c	2026-12-07 11:18:01
++++ b/dlls/user32/misc.c	2026-12-07 11:18:01
+@@ -472,10 +472,34 @@
+         return FALSE;
+ 
+     *device_count = 0;
++    return TRUE;
++}
++
++/**********************************************************************
++ * InheritWindowMonitor [USER32.@]
++ *
++ * Makes a window follow another window's monitor. Delphi's VCL delay-loads it
++ * and calls it when it shows a form; without the export the delay-load helper
++ * raises exception 0xC06D007F (Altium Designer: "Choose a license" and other
++ * dialogs never open).
++ */
++BOOL WINAPI InheritWindowMonitor(HWND hwnd, HWND inherit)
++{
++    FIXME("(%p %p): stub\n", hwnd, inherit);
+     return TRUE;
+ }
+ 
+ /**********************************************************************
++ * GetPointerFrameInfoHistory [USER32.@]
++ */
++BOOL WINAPI GetPointerFrameInfoHistory(UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_INFO *info)
++{
++    FIXME("(%d %p %p %p): stub\n", id, entries, pointers, info);
++    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
++    return FALSE;
++}
++
++/**********************************************************************
+  * RegisterTouchHitTestingWindow [USER32.@]
+  */
+ BOOL WINAPI RegisterTouchHitTestingWindow(HWND hwnd, ULONG value)
+--- a/dlls/user32/user32.spec	2026-12-07 11:18:01
++++ b/dlls/user32/user32.spec	2026-12-07 11:18:01
+@@ -633,7 +633,7 @@
+ @ stdcall GetPointerDeviceRects(ptr ptr ptr)
+ @ stdcall GetPointerDevices(ptr ptr)
+ # @ stub GetPointerFrameInfo
+-# @ stub GetPointerFrameInfoHistory
++@ stdcall GetPointerFrameInfoHistory(long ptr ptr ptr)
+ # @ stub GetPointerFramePenInfo
+ # @ stub GetPointerFramePenInfoHistory
+ # @ stub GetPointerFrameTimes
+@@ -742,6 +742,7 @@
+ @ stdcall InSendMessage()
+ @ stdcall InSendMessageEx(ptr)
+ @ stdcall InflateRect(ptr long long)
++@ stdcall InheritWindowMonitor(long long)
+ # @ stub InheritWindowMonitor
+ # @ stub InitDManipHook
+ # @ stub InitializeGenericHidInjection

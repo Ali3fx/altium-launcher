@@ -1,0 +1,157 @@
+winemac: Keep the old view on screen while a swap chain is re-created.
+
+When a program released a Direct3D-on-Metal swap chain and created a new one for the
+same window, the old Metal view was removed at once and the new, empty view was shown
+at once. Until the first frame arrived the window showed whatever Wine had last
+painted underneath. Altium Designer re-creates the PCB view's swap chain on save and
+flashed an old page. Now the old Metal view is released two seconds later, the
+replacement view takes over on its first present, and the view it replaces is hidden
+150 ms after that.
+
+--- a/dlls/winemac.drv/macdrv.h	2026-12-07 14:18:51
++++ b/dlls/winemac.drv/macdrv.h	2026-12-07 14:23:34
+@@ -205,6 +205,7 @@
+     macdrv_view           cocoa_view;
+     macdrv_metal_device   metal_device;
+     macdrv_metal_view     metal_view;
++    unsigned int          replaces_view : 1;  /* takes over from the window's current view on its first present */
+ };
+ 
+ static inline struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client)
+@@ -213,6 +214,7 @@
+ }
+ 
+ extern struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd);
++extern struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
+ extern void release_win_data(struct macdrv_win_data *data);
+--- a/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 14:18:51
++++ b/dlls/winemac.drv/macdrv_cocoa.h	2026-12-07 14:23:34
+@@ -553,6 +553,8 @@
+ extern void macdrv_set_view_superview(macdrv_view v, macdrv_view s, macdrv_window w, macdrv_view p, macdrv_view n);
+ extern void macdrv_set_view_hidden(macdrv_view v, bool hidden);
+ extern void macdrv_set_view_visible_region(macdrv_view v, const CGRect *rects, int count);
++extern void macdrv_view_release_metal_view_later(macdrv_metal_view v);
++extern void macdrv_set_view_hidden_later(macdrv_view v, int ms);
+ extern void macdrv_add_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern void macdrv_remove_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern macdrv_metal_device macdrv_create_metal_device(void);
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:18:51
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-07 14:23:34
+@@ -4112,6 +4112,31 @@
+     });
+ }
+ 
++/* Release a Metal view a couple of seconds later, leaving its last frame on screen
++ * meanwhile. A program that re-creates its swap chain releases the old one first;
++ * removing the view at once left a gap until the new swap chain's first frame, during
++ * which whatever Wine last painted underneath showed through. A program that only draws
++ * on demand may take a while to produce that frame. */
++void macdrv_view_release_metal_view_later(macdrv_metal_view v)
++{
++    WineMetalView* view = (WineMetalView*)v;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++        [view removeFromSuperview];
++        [view release];
++    });
++}
++
++/* Hide a view after a delay. Used for the view a new one replaces: it stays underneath,
++ * still showing its last frame, until the new view's first frame is on screen. */
++void macdrv_set_view_hidden_later(macdrv_view v, int ms)
++{
++    WineContentView* view = (WineContentView*)v;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++        [view setHidden:YES];
++        [(WineWindow*)view.window updateForGLSubviews];
++    });
++}
++
+ bool macdrv_get_view_backing_size(macdrv_view v, int backing_size[2])
+ {
+     WineContentView* view = (WineContentView*)v;
+--- a/dlls/winemac.drv/d3dmetal.c	2026-12-07 14:18:51
++++ b/dlls/winemac.drv/d3dmetal.c	2026-12-07 14:23:34
+@@ -109,7 +109,7 @@
+      * They do:
+      * get_win_data() -> create_metal_device() -> create_metal_view() -> get_metal_layer() -> release_win_data()
+      */
+-    client_surface = macdrv_client_surface_create(hwnd);
++    client_surface = macdrv_client_surface_create_deferred(hwnd);
+ 
+     /* get_win_data() needs to happen after client_surface creation to avoid deadlocks */
+     data = get_win_data(hwnd);
+@@ -197,7 +197,7 @@
+ static void my_macdrv_view_release_metal_view(macdrv_metal_view v)
+ {
+     TRACE("macdrv_view_release_metal_view %p\n", v);
+-    return macdrv_view_release_metal_view(v);
++    return macdrv_view_release_metal_view_later(v);
+ }
+ 
+ static void my_OnMainThread(dispatch_block_t b)
+--- a/dlls/winemac.drv/window.c	2026-12-07 14:18:51
++++ b/dlls/winemac.drv/window.c	2026-12-07 14:23:34
+@@ -1292,7 +1292,12 @@
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+     if (data->client_view != surface->cocoa_view)
+     {
+-        if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
++        /* A replacement view takes over on its first present, which is the moment its
++         * first frame starts being drawn. The view it replaces stays underneath a little
++         * longer so its last frame covers the gap. */
++        if (data->client_view && surface->replaces_view) macdrv_set_view_hidden_later(data->client_view, 150);
++        else if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
++        surface->replaces_view = 0;
+         macdrv_set_view_hidden(surface->cocoa_view, !NtUserIsWindowVisible(surface->client.hwnd));
+         data->client_view = surface->cocoa_view;
+     }
+@@ -1307,7 +1312,7 @@
+     .present = macdrv_client_surface_present,
+ };
+ 
+-struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd)
++static struct macdrv_client_surface *client_surface_create_internal(HWND hwnd, BOOL defer)
+ {
+     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
+     struct macdrv_client_surface *surface;
+@@ -1322,11 +1327,37 @@
+ 
+     if (surface)
+     {
++        struct macdrv_win_data *data;
++        BOOL replacing = FALSE;
++
+         macdrv_client_surface_update(&surface->client);
+-        macdrv_client_surface_present(&surface->client, 0);
++
++        /* When the window already shows a view (its swap chain is being re-created), keep
++         * that one on screen until this one is first presented to. Swapping at creation
++         * showed an empty view, and through it whatever Wine last painted there: Altium
++         * Designer flashed an old page on save. One present must be enough: a program
++         * that draws on demand presents once and then waits. */
++        if (defer && (data = get_win_data(hwnd)))
++        {
++            replacing = data->client_view != NULL;
++            release_win_data(data);
++        }
++        if (replacing) surface->replaces_view = 1;
++        else macdrv_client_surface_present(&surface->client, 0);
+     }
+ 
+     return surface;
++}
++
++struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd)
++{
++    return client_surface_create_internal(hwnd, FALSE);
++}
++
++/* For Direct3D-on-Metal swap chains, which report every present. */
++struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd)
++{
++    return client_surface_create_internal(hwnd, TRUE);
+ }
+ 
+ /**********************************************************************

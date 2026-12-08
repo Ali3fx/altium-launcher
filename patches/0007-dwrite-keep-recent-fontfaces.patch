@@ -1,0 +1,69 @@
+dwrite: Keep recently created font faces of the shared factory alive.
+
+A font face was destroyed when its last reference went away and rebuilt on the
+next use. Altium Designer's schematic editor creates, draws and releases one text
+layout per label on every repaint, so each label paid for a new font face (about
+430 us under Rosetta instead of 28 us). Hold a reference to the last 32 faces
+created through the shared factory.
+
+--- a/dlls/dwrite/main.c	2026-12-07 13:38:55
++++ b/dlls/dwrite/main.c	2026-12-07 13:38:55
+@@ -616,6 +616,11 @@
+     struct list collection_loaders;
+     struct list file_loaders;
+ 
++    /* Font faces most recently created through the shared factory, kept referenced so
++     * they outlive the text object that asked for them. See factory_cache_fontface(). */
++    IDWriteFontFace5 *recent_fontfaces[32];
++    unsigned int recent_fontface_pos;
++
+     CRITICAL_SECTION cs;
+ };
+ 
+@@ -657,6 +662,12 @@
+     struct fileloader *fileloader, *fileloader2;
+     struct collectionloader *loader, *loader2;
+     unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(factory->recent_fontfaces); ++i)
++    {
++        if (factory->recent_fontfaces[i])
++            IDWriteFontFace5_Release(factory->recent_fontfaces[i]);
++    }
+ 
+     EnterCriticalSection(&factory->cs);
+     release_fontface_cache(&factory->localfontfaces);
+@@ -1021,6 +1032,7 @@
+         IDWriteFontFace5 *fontface)
+ {
+     struct dwritefactory *factory = impl_from_IDWriteFactory7(iface);
++    IDWriteFontFace5 *evicted = NULL;
+     struct fontfacecached *cached;
+ 
+     /* new cache entry */
+@@ -1030,8 +1042,25 @@
+     cached->fontface = fontface;
+     EnterCriticalSection(&factory->cs);
+     list_add_tail(fontfaces, &cached->entry);
++
++    /* A font face is expensive to build (font file, FreeType face, shaping tables) and
++     * was destroyed as soon as its last user went away. A program that creates, draws
++     * and releases one text layout per label then rebuilt the face for every label:
++     * about 430 us each under Rosetta, against 28 us with the face alive. Windows keeps
++     * faces cached; do the same for the shared factory, which lives as long as the
++     * process, by holding a reference to the last few faces created. */
++    if (iface == shared_factory)
++    {
++        IDWriteFontFace5_AddRef(fontface);
++        evicted = factory->recent_fontfaces[factory->recent_fontface_pos];
++        factory->recent_fontfaces[factory->recent_fontface_pos] = fontface;
++        factory->recent_fontface_pos = (factory->recent_fontface_pos + 1) % ARRAY_SIZE(factory->recent_fontfaces);
++    }
+     LeaveCriticalSection(&factory->cs);
+ 
++    /* outside the lock: releasing the last reference takes it again */
++    if (evicted) IDWriteFontFace5_Release(evicted);
++
+     return cached;
+ }
+ 

@@ -1,0 +1,143 @@
+--- a/dlls/iphlpapi/iphlpapi_main.c	2026-12-07 15:11:38
++++ b/dlls/iphlpapi/iphlpapi_main.c	2026-12-07 15:13:24
+@@ -583,6 +583,82 @@
+     if (mask) RtlIpv4AddressToStringA( mask, s->IpMask.String );
+     else s->IpMask.String[0] = '\0';
+     s->Context = ctxt;
++}
++
++/* GetAdaptersInfo() lists network adapters. A Unix host, macOS above all, also
++ * has many interfaces that are not adapters in the Windows sense: tunnels,
++ * peer-to-peer radio links, virtual machine and bridge devices. Programs that
++ * derive a machine identity from the adapter list then get one that is very
++ * long and changes as those interfaces come and go. Report only interfaces
++ * that have a hardware address and are not one of those kinds. */
++static BOOL is_adapter_info_interface( const struct nsi_ndis_ifinfo_rw *rw,
++                                       const struct nsi_ndis_ifinfo_static *stat )
++{
++    static const WCHAR *const virtual_names[] =
++    {
++        L"awdl", L"llw", L"anpi", L"ap", L"nan", L"vmenet", L"bridge", L"utun", L"gif", L"stf",
++        L"veth", L"docker", L"virbr", L"vnet", L"tap", L"tun", L"br-", L"vboxnet", L"vmnet"
++    };
++    const WCHAR *name = stat->descr.String;
++    unsigned int i, len, name_len = stat->descr.Length / sizeof(WCHAR);
++
++    if (stat->type == IF_TYPE_SOFTWARE_LOOPBACK || stat->type == IF_TYPE_OTHER) return FALSE;
++    if (!rw->phys_addr.Length) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(virtual_names); i++)
++    {
++        len = wcslen( virtual_names[i] );
++        if (name_len < len || wcsncmp( name, virtual_names[i], len )) continue;
++        /* the whole name, or the name followed by a unit number */
++        if (name_len == len || virtual_names[i][len - 1] == '-' ||
++            (name[len] >= '0' && name[len] <= '9')) return FALSE;
++    }
++    return TRUE;
++}
++
++/* Marks the interfaces GetAdaptersInfo() reports. Two adapters never share a
++ * hardware address on Windows, but a host that hides the real addresses (macOS
++ * hands every program 02:00:00:00:00:00) gives all interfaces the same one. Of
++ * the interfaces with one address keep a single entry: the first that has an
++ * IPv4 address, else the first. */
++static DWORD mark_adapter_info_interfaces( BOOL *listed, const NET_LUID *keys,
++                                           const struct nsi_ndis_ifinfo_rw *rw,
++                                           const struct nsi_ndis_ifinfo_static *stat, DWORD count,
++                                           const struct nsi_ipv4_unicast_key *uni_keys, DWORD uni_count )
++{
++    enum { NO, CANDIDATE, KEPT };
++    DWORD i, j, uni, num = 0;
++
++    for (i = 0; i < count; i++)
++        listed[i] = is_adapter_info_interface( &rw[i], &stat[i] ) ? CANDIDATE : NO;
++
++    for (i = 0; i < count; i++)
++    {
++        DWORD keep = i;
++        BOOL keep_has_ip = FALSE;
++
++        if (listed[i] != CANDIDATE) continue;
++        for (j = i; j < count; j++)
++        {
++            BOOL has_ip = FALSE;
++
++            if (listed[j] != CANDIDATE || rw[j].phys_addr.Length != rw[i].phys_addr.Length ||
++                memcmp( rw[j].phys_addr.Address, rw[i].phys_addr.Address, rw[i].phys_addr.Length ))
++                continue;
++            for (uni = 0; uni < uni_count && !has_ip; uni++)
++                has_ip = uni_keys[uni].luid.Value == keys[j].Value;
++            if (has_ip && !keep_has_ip)
++            {
++                keep = j;
++                keep_has_ip = TRUE;
++            }
++            listed[j] = NO;
++        }
++        listed[keep] = KEPT;
++        num++;
++    }
++
++    for (i = 0; i < count; i++) listed[i] = (listed[i] == KEPT);
++    return num;
+ }
+ 
+ /******************************************************************
+@@ -607,6 +683,7 @@
+     SOCKADDR_INET *wins_servers = NULL;
+     IP_ADDR_STRING *extra_ip_addrs, *cursor;
+     IN_ADDR gw, mask;
++    BOOL *listed = NULL;
+ 
+     TRACE( "info %p, size %p\n", info, size );
+     if (!size) return ERROR_INVALID_PARAMETER;
+@@ -616,22 +693,24 @@
+                                   NULL, 0, (void **)&if_stat, sizeof(*if_stat), &if_count, 0 );
+ 
+     if (err) return err;
+-    for (i = 0; i < if_count; i++)
++
++    err = NsiAllocateAndGetTable( 1, &NPI_MS_IPV4_MODULEID, NSI_IP_UNICAST_TABLE,
++                                  (void **)&uni_keys, sizeof(*uni_keys), (void **)&uni_rw, sizeof(*uni_rw),
++                                  NULL, 0, NULL, 0, &uni_count, 0 );
++    if (err) goto err;
++
++    if (!(listed = malloc( max( if_count, 1 ) * sizeof(*listed) )))
+     {
+-        if (if_stat[i].type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+-        if_num++;
++        err = ERROR_OUTOFMEMORY;
++        goto err;
+     }
++    if_num = mark_adapter_info_interfaces( listed, if_keys, if_rw, if_stat, if_count, uni_keys, uni_count );
+ 
+     if (!if_num)
+     {
+         err = ERROR_NO_DATA;
+         goto err;
+     }
+-
+-    err = NsiAllocateAndGetTable( 1, &NPI_MS_IPV4_MODULEID, NSI_IP_UNICAST_TABLE,
+-                                  (void **)&uni_keys, sizeof(*uni_keys), (void **)&uni_rw, sizeof(*uni_rw),
+-                                  NULL, 0, NULL, 0, &uni_count, 0 );
+-    if (err) goto err;
+ 
+     /* Slightly overestimate the needed size by assuming that all
+        unicast addresses require a separate IP_ADDR_STRING. */
+@@ -654,7 +733,7 @@
+     extra_ip_addrs = (IP_ADDR_STRING *)(info + if_num);
+     for (i = 0; i < if_count; i++)
+     {
+-        if (if_stat[i].type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
++        if (!listed[i]) continue;
+ 
+         info->Next = info + 1;
+         info->ComboIndex = 0;
+@@ -725,6 +804,7 @@
+     info[-1].Next = NULL;
+ 
+ err:
++    free( listed );
+     free( wins_servers );
+     NsiFreeTable( fwd_keys, NULL, NULL, NULL );
+     NsiFreeTable( uni_keys, uni_rw, NULL, NULL );

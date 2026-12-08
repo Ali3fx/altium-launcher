@@ -1,0 +1,86 @@
+#!/bin/bash
+# Checks a built app without touching the real Altium environment: makes a throwaway
+# Windows environment with the app's own set-up engine and runs the probes that cover
+# our Wine fixes. One line per check; exit status 0 only if all pass.
+#
+#   selftest.sh [--windows] [<app>]
+#
+#   <app>       default /Users/Shared/altium-on-mac-build/app/Altium Designer.app
+#   --windows   also run the checks that open windows on screen for a few seconds
+#               (floating-panel edge resize, Altium's installer starting if the
+#               installer is in ~/altium-wine/installer)
+# The HTTPS check needs an internet connection.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; proj="$(cd "$here/.." && pwd)"
+windows=0
+[ "${1:-}" = "--windows" ] && { windows=1; shift; }
+app="${1:-/Users/Shared/altium-on-mac-build/app/Altium Designer.app}"
+E="$app/Contents/Resources/support/engine.sh"
+[ -x "$E" ] || { echo "No app at $app" >&2; exit 2; }
+BUILDROOT=/Users/Shared/altium-on-mac-build
+export ALTIUM_ON_MAC_HOME="$BUILDROOT/selftest-home"
+cleanup() {
+  "$E" stop >/dev/null 2>&1
+  [ -d "$BUILDROOT/selftest-home" ] && /bin/rm -rf "/Users/Shared/altium-on-mac-build/selftest-home"
+}
+cleanup
+fails=0
+check() {   # name, text expected in the output (grep -E), command...
+  local name="$1" want="$2" out; shift 2
+  out="$("$@" 2>&1)"
+  if printf '%s\n' "$out" | grep -a -E -q -- "$want"; then echo "ok    $name"
+  else echo "FAIL  $name"; printf '%s\n' "$out" | tail -5 | sed 's/^/        /'; fails=$((fails + 1)); fi
+}
+P="$ALTIUM_ON_MAC_HOME/prefix/drive_c/probes"
+run() { local exe="$1"; shift; ( cd "$P" && "$E" run "C:\\probes\\$exe" "$@" ); }
+
+check "create the Windows environment"          "environment is ready"  "$E" prefix --scale 2
+check "environment reported ready"              "^prefix=ready"         "$E" status
+mkdir -p "$P"; cp "$proj"/probes/*.exe "$P/" 2>/dev/null
+[ -f "$proj/spacemouse/build/tdx_test.exe" ] && cp "$proj/spacemouse/build/tdx_test.exe" "$P/"
+check "Direct3D 11 on Metal (DXMT), level 11"   "feature level b\."     run d3d11_probe.exe
+check "Direct2D into a Direct3D 11 texture"     "CORRECT"               run d2d_on_d3d11_probe.exe
+check "Direct2D on a swap chain (patch 6)"      "all steps passed"      run d2d_swapchain_probe.exe 10 gdi
+check "RSA decryption without padding (patch 5)" "plaintext MATCHES"    run bcrypt_rsa_raw_probe.exe
+check "short network-adapter list (patch 15)"   "^[1-4] adapters"       run adapters_probe.exe
+check "HTTPS through the bundled GnuTLS"        "HTTP 200"              run https_probe.exe
+check "SpaceMouse support on"                   "is on"                 "$E" spacemouse on
+check "SpaceMouse library loads"                "create Device: 00000000" run tdx_test.exe
+check "SpaceMouse support off"                  "is off"                "$E" spacemouse off
+check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden, before repaint: 0 blue" run slide_probe.exe 20 30 2
+check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
+check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
+
+if [ "$windows" = 1 ]; then
+  # The edge-resize script addresses Wine and the environment through the build folder.
+  mkdir -p "$BUILDROOT/prefixes"
+  # a real folder there (left by a manual run) would turn the link into one inside it
+  if [ -d "$BUILDROOT/prefixes/selftest" ] && [ ! -L "$BUILDROOT/prefixes/selftest" ]; then
+    /bin/rm -rf "/Users/Shared/altium-on-mac-build/prefixes/selftest"
+  fi
+  ln -sfn "$ALTIUM_ON_MAC_HOME/prefix" "$BUILDROOT/prefixes/selftest"
+  "$E" display 2 >/dev/null
+  check "floating panel: left edge resizes (patch 25)"  "nc left down +10"  env ALTIUM_WINE_WORK="$BUILDROOT" "$proj/env/edge_resize_test.sh" selftest
+  rm -f "$BUILDROOT/prefixes/selftest"
+  # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
+  # installed; it only adds a throwaway data folder under C:\probes there.
+  real="$HOME/Library/Application Support/Altium on Mac/prefix"
+  loader="$(find "$real/drive_c/Program Files/Altium/" -maxdepth 3 -iname WebView2Loader.dll 2>/dev/null | head -1)"
+  if [ -n "$loader" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
+    mkdir -p "$real/drive_c/probes"; cp "$proj/probes/webview2_probe.exe" "$real/drive_c/probes/"
+    wl="C:\\${loader#"$real/drive_c/"}"; wl="${wl//\//\\}"
+    check "Edge WebView2: no GPU process crash (patch 27)" "process failures seen: 0" /bin/sh -c "
+      cd '$real/drive_c/probes' && ALTIUM_ON_MAC_HOME='$HOME/Library/Application Support/Altium on Mac' '$E' run 'C:\\probes\\webview2_probe.exe' '$wl' 'C:\\probes\\selftest-wv2' '' 25 stay"
+    [ -d "$real/drive_c/probes/selftest-wv2" ] && /bin/rm -rf "$HOME/Library/Application Support/Altium on Mac/prefix/drive_c/probes/selftest-wv2"
+    ALTIUM_ON_MAC_HOME="$HOME/Library/Application Support/Altium on Mac" "$E" stop >/dev/null 2>&1
+  fi
+  setup="$(ls "$HOME"/altium-wine/installer/AltiumDesignerSetup*.exe 2>/dev/null | head -1)"
+  if [ -n "$setup" ]; then
+    check "Altium's installer opens its window" "TInstallerForm" /bin/sh -c "
+      '$E' install '$setup' >/dev/null 2>&1 &
+      sleep 40; ( cd '$P' && '$E' run 'C:\\probes\\windows_all.exe' ); '$E' stop >/dev/null; wait"
+  fi
+fi
+cleanup
+if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; fi
+exit "$fails"
