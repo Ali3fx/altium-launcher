@@ -1201,3 +1201,32 @@ The user asked for a proper name and logo "like Recall" — minimal, not tied to
 - Name collisions with other products called Lumen were not checked; fine for a private
   project, worth a look before anything public.
 
+## Two apps: Lumen and Altium Designer (8 Dec, app 1.0.9)
+
+Report: with Altium running inside Lumen.app, macOS showed it as "Lumen". The user asked for
+Recall's arrangement: a launcher for settings and updates, and Altium as its own app.
+
+- **Lumen.app**: `CFBundleExecutable` is now the window (`AltiumSetup`); opening Lumen always
+  shows it. The launcher script moved to `Contents/Resources/support/launcher.sh` (a script in
+  `Contents/MacOS` that is not the main executable makes `codesign` of the bundle fail).
+- **Altium Designer.app**, made by `engine.sh app` in /Applications (or ~/Applications;
+  `LUMEN_APPS_DIR` overrides) after an install, and by Lumen's window whenever it finds the app
+  missing or stale. Contents: `MacOS/altium` (a script that finds Lumen — recorded path,
+  /Applications, ~/Applications, Spotlight by bundle id — and runs its launcher with
+  `LUMEN_ALTIUM_APP` set), `MacOS/wine` (a signed copy of Lumen's loader),
+  `Resources/AppIcon.icns` (Altium's icon read from the user's own X2.exe by
+  `AltiumSetup --windows-icon`, `WindowsIcon.swift`; Lumen's icon if that fails),
+  `Resources/lumen-app` and `lumen-loader` (Lumen's path and its loader's checksum: signing
+  changes the copy, so a byte comparison always failed). Bundle id `local.lumen.altium`,
+  version = Altium's ProductVersion. It refuses to replace a foreign app of the same name.
+- The launcher ends with `exec -a <Lumen's loader> <Altium Designer.app>/Contents/MacOS/wine`.
+  Checked with `lsappinfo`: opened through LaunchServices (`open`), the running X2.exe is
+  "Altium Designer", bundle id `local.lumen.altium`, bundle path = the app, type Foreground;
+  the other Wine processes are BackgroundOnly (no extra Dock icons). Started directly from a
+  shell the process has no bundle (the loader's embedded Info.plist,
+  `com.codeweavers.CrossOver.wineloader`, wins) — LaunchServices' launch is what ties it.
+- When something is missing, or Option is held, the Altium Designer app opens Lumen instead.
+  If Lumen's Wine changed (update), the launcher remakes the app before starting.
+- Self-test: "separate Altium Designer app" (throwaway apps folder). `LUMEN_LOGS` overrides
+  the log folder (the self-test uses its own).
+

@@ -36,9 +36,10 @@ notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
 3. The set-up window installs Rosetta, creates the Windows environment and runs Altium's
    installer. altium.com only hands out `AltiumDesignerSetup….exe` after you sign in, so the
    window opens the download page and then picks the installer up from Downloads by itself.
-4. After that Lumen starts Altium directly. Hold **Option** while opening it to get the set-up
-   window back: Settings (update Altium, display scaling, SpaceMouse, maintenance), Activity
-   (what the set-up steps printed, and the log folder), Help and About.
+4. Lumen then adds an **Altium Designer** app to Applications, with Altium's own icon (taken
+   from your installation). Open Altium from there, Launchpad or the Dock: it runs as its own
+   app. Lumen stays the place for set-up, Settings (update Altium, display scaling,
+   SpaceMouse, maintenance), Activity, Help and About.
 
 Data lives in `~/Library/Application Support/Lumen` (the Windows environment is `prefix/`),
 logs in `~/Library/Logs/Lumen`.

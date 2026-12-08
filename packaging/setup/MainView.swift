@@ -91,8 +91,8 @@ struct MainView: View {
         case .problem: return model.problem ?? ""
         case .ready:
             let version = s.altiumVersion.isEmpty ? "" : " \(s.altiumVersion)"
-            return "Altium Designer\(version) is set up. From now on Lumen opens it directly."
-        case .running: return "It has its own window and Dock icon."
+            return "Altium Designer\(version) is set up and has its own app in Applications."
+        case .running: return "It runs as its own app, with its own Dock icon. Lumen stays here for settings."
         }
     }
 
@@ -168,7 +168,8 @@ struct MainView: View {
             Notice(text: "On the installer’s last page, untick “Launch Altium Designer”. When it closes, choose Open Altium Designer here.",
                    symbol: "lightbulb")
         case .ready:
-            Notice(text: "To come back to this window later, hold Option while you open Lumen.", symbol: "option")
+            Notice(text: "Open Altium Designer from Applications, Launchpad or the Dock, like any app. Use Lumen for settings and updates.",
+                   symbol: "square.grid.2x2")
         default:
             EmptyView()
         }
@@ -286,6 +287,16 @@ struct ReadyCard: View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 row("Altium Designer", s.altiumVersion.isEmpty ? "Installed" : s.altiumVersion)
+                Divider()
+                HStack {
+                    Text("App").foregroundStyle(.secondary)
+                    Spacer()
+                    if model.hasAltiumApp {
+                        SecondaryButton(title: "Show in Applications") { model.reveal(s.altiumApp) }
+                    } else {
+                        Text(s.altiumAppState == "foreign" ? "Name taken by another app" : "Being added…").foregroundStyle(.secondary)
+                    }
+                }
                 Divider()
                 row("Display", s.scale == 2 ? "Sharp (Retina)" : "Standard")
                 Divider()

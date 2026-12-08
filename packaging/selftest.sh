@@ -19,6 +19,7 @@ E="$app/Contents/Resources/support/engine.sh"
 [ -x "$E" ] || { echo "No app at $app" >&2; exit 2; }
 BUILDROOT=/Users/Shared/altium-on-mac-build
 export ALTIUM_ON_MAC_HOME="$BUILDROOT/selftest-home"
+export LUMEN_LOGS="$BUILDROOT/selftest-home/logs" LUMEN_APPS_DIR="$BUILDROOT/selftest-home/apps"
 cleanup() {
   "$E" stop >/dev/null 2>&1
   [ -d "$BUILDROOT/selftest-home" ] && /bin/rm -rf "/Users/Shared/altium-on-mac-build/selftest-home"
@@ -51,6 +52,8 @@ check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden
 check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
 check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
+check "separate Altium Designer app (own name, Lumen's Wine)" "altium_app_state=current" /bin/sh -c "
+  '$E' app >/dev/null && '$E' status && /usr/bin/defaults read '$LUMEN_APPS_DIR/Altium Designer.app/Contents/Info' CFBundleName"
 
 if [ "$windows" = 1 ]; then
   # The edge-resize script addresses Wine and the environment through the build folder.

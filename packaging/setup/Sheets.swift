@@ -125,8 +125,10 @@ struct HelpSheet: View {
             SheetHeader(title: "Help") { model.sheet = nil }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    item("How do I get back to this window?",
-                         "Hold the Option key while you open Lumen from Applications or the Dock.")
+                    item("Where do I open Altium Designer?",
+                         "From Applications, Launchpad or the Dock: Lumen adds an Altium Designer app there, with Altium’s own icon. Lumen itself is for set-up, settings and updates; if Altium Designer ever needs something, it opens Lumen.") {
+                        Button("Show Altium Designer") { model.reveal(model.status.altiumApp) }.disabled(!model.hasAltiumApp)
+                    }
                     item("Where are my projects?",
                          "Altium sees a Windows C: drive inside the app’s data folder. Projects saved to Public Documents are in Lumen › prefix › drive_c › users › Public › Documents.") {
                         Button("Show Public Documents") { model.reveal(model.documentsPath) }.disabled(model.documentsPath.isEmpty)
@@ -138,7 +140,7 @@ struct HelpSheet: View {
                     item("Something looks wrong or Altium closes.",
                          "Each start writes a log file. Open the log folder from Activity and include the newest altium-….log when you report it.")
                     item("How do I remove everything?",
-                         "Quit Altium, move Lumen from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
+                         "Quit Altium, move Lumen and Altium Designer from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
                         HStack {
                             Button("Show Data Folder") { model.reveal(model.status.data) }.disabled(model.status.data.isEmpty)
                             Button("Show Log Folder") { model.reveal(model.status.logs) }.disabled(model.status.logs.isEmpty)

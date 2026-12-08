@@ -15,6 +15,8 @@ struct Status: Equatable {
     var spaceMouseAvailable = false
     var spaceMouseOn = false
     var scale = 2
+    var altiumApp = ""                // where the "Altium Designer" app is (or goes)
+    var altiumAppState = "none"       // none | current | stale | foreign
     var data = ""
     var logs = ""
 
@@ -70,6 +72,7 @@ final class Model: ObservableObject {
     let appVersion: String
     private var timer: Timer?
     private var lastArguments: [String] = []
+    private var triedApp = false
     var fake = false
 
     init() {
@@ -162,6 +165,8 @@ final class Model: ObservableObject {
             case "spacemouse_available": s.spaceMouseAvailable = value == "yes"
             case "spacemouse": s.spaceMouseOn = value == "on"
             case "scale": s.scale = Int(value) ?? 2
+            case "altium_app": s.altiumApp = value
+            case "altium_app_state": s.altiumAppState = value
             case "data": s.data = value
             case "logs": s.logs = value
             default: break
@@ -178,6 +183,12 @@ final class Model: ObservableObject {
             let s = Model.parse(text)
             if s != status { status = s }
             loaded = true
+            // Once Altium is installed, make the Altium Designer app (or remake it after
+            // Lumen was updated), once per session so a failure does not repeat forever.
+            if s.ready && !s.running && (s.altiumAppState == "none" || s.altiumAppState == "stale") && idle && !triedApp {
+                triedApp = true
+                perform(step: nil, note: "Adding Altium Designer to Applications…", ["app"])
+            }
         }
     }
 
@@ -276,29 +287,29 @@ final class Model: ObservableObject {
     /// The user's project files live in the environment's Public Documents.
     var documentsPath: String { status.data.isEmpty ? "" : status.data + "/prefix/drive_c/users/Public/Documents" }
 
-    /// Quits this window and opens the app again, which then starts Altium itself.
+    var hasAltiumApp: Bool { status.altiumAppState == "current" || status.altiumAppState == "stale" }
+
+    /// Opens the separate Altium Designer app (making it first if it is missing), so Altium
+    /// runs under its own name and icon; Lumen stays open for settings.
     func startAltium() {
         if fake { return }
-        // The helper needs its own session: macOS ends what is left of an app's
-        // process group when the app exits.
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = ["-e", "use POSIX; exit 0 if fork; setsid(); exec @ARGV", "/bin/sh", "-c",
-                             "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open \"$2\"",
-                             "relaunch", String(ProcessInfo.processInfo.processIdentifier), appPath]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
-        NSApp.terminate(nil)
+        Task {
+            if !hasAltiumApp {
+                let (code, text) = await runEngine(["app"])
+                log.append(contentsOf: text.split(separator: "\n").map(String.init))
+                if code != 0 { problem = text.split(separator: "\n").last.map(String.init); sheet = .activity; return }
+            }
+            let url = URL(fileURLWithPath: status.altiumApp.isEmpty ? "/Applications/Altium Designer.app" : status.altiumApp)
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                if let error { Task { @MainActor in self.problem = error.localizedDescription; self.sheet = .activity } }
+            }
+            refresh()
+        }
     }
 
-    /// Brings the running Altium (the same app bundle, another process) to the front.
+    /// Brings the running Altium (the Altium Designer app) to the front.
     func showAltium() {
-        let me = ProcessInfo.processInfo.processIdentifier
-        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-            .filter { $0.processIdentifier != me }
-        if let altium = others.first { altium.activate() }
+        NSRunningApplication.runningApplications(withBundleIdentifier: "local.lumen.altium").first?.activate()
     }
 
     /// The newest AltiumDesignerSetup….exe in Downloads or on the Desktop (finished

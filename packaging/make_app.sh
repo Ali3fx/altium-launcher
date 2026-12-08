@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
-APP_VERSION=1.0.8
+APP_VERSION=1.0.9
 # The Windows environment is refreshed by Wine whenever this file's time changes.
 # Keep it fixed while Wine's own files (not ours) stay the same; change it to force
 # a refresh of existing environments after a Wine upgrade.
@@ -51,7 +51,7 @@ export SDKROOT="${SDKROOT:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
 /usr/bin/swiftc -O -target arm64-apple-macos13.0 -o "$C/MacOS/AltiumSetup" "$here"/setup/*.swift 2>&1 |
   { grep -E "error" || true; }
 [ -x "$C/MacOS/AltiumSetup" ] || { echo "The set-up window did not compile" >&2; exit 1; }
-cp "$here/launcher.sh" "$C/MacOS/altium-launcher"; chmod 755 "$C/MacOS/altium-launcher"
+cp "$here/launcher.sh" "$C/Resources/support/launcher.sh"; chmod 755 "$C/Resources/support/launcher.sh"
 cp "$here/support/common.sh" "$here/support/engine.sh" "$C/Resources/support/"; chmod 755 "$C/Resources/support/engine.sh"
 # SpaceMouse (built by spacemouse/build.sh): Mac helper and the library Altium loads.
 if [ -x "$proj/spacemouse/build/spacemouse-bridge" ]; then cp "$proj/spacemouse/build/spacemouse-bridge" "$C/MacOS/"; fi
@@ -71,7 +71,8 @@ for arch in x86_64-windows i386-windows; do
 done
 cp "$dxmt/x86_64-unix/winemetal.so" "$L/x86_64-unix/winemetal.so"
 touch -t "$(date -r "$WINE_INF_TIME" +%Y%m%d%H%M.%S)" "$W/share/wine/wine.inf"
-# Wine's small loader program, so that the running Altium process belongs to this app.
+# Wine's small loader program: the Altium Designer app Lumen makes gets a copy of it, so
+# the running Altium belongs to that app; this one is the fallback for terminal starts.
 cp "$L/x86_64-unix/wine" "$C/MacOS/wine"; chmod 755 "$C/MacOS/wine"
 if grep -r -l -a -F "$HOME" "$C" >/dev/null 2>&1; then
   echo "warning: these files contain your home folder's path:" >&2; grep -r -l -a -F "$HOME" "$C" | head -5 >&2
@@ -111,7 +112,7 @@ cat > "$C/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Lumen</string>
     <key>CFBundleDisplayName</key><string>Lumen</string>
     <key>CFBundleIdentifier</key><string>local.lumen</string>
-    <key>CFBundleExecutable</key><string>altium-launcher</string>
+    <key>CFBundleExecutable</key><string>AltiumSetup</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

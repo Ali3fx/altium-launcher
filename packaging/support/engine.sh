@@ -6,6 +6,7 @@
 #   engine.sh prefix [--scale 1|2]        create the Windows environment / re-apply settings
 #   engine.sh display 1|2                 standard or Retina drawing
 #   engine.sh install <setup.exe>         run Altium's installer and wait for it
+#   engine.sh app                         make or refresh the "Altium Designer" app in Applications
 #   engine.sh run <program.exe> [args]    run any other Windows program in the environment
 #   engine.sh spacemouse on|off           3Dconnexion SpaceMouse support inside Altium
 #   engine.sh adopt <folder>              use an existing Wine prefix that already has Altium
@@ -141,6 +142,83 @@ do_install() {
   [ -n "$x2" ] || die "The installer closed, but Altium Designer was not installed (log: $log)"
   altium_settings || echo "warning: could not apply Altium's own settings; use Re-apply Settings"
   echo "Altium Designer is installed: $(win_path "$x2")"
+  do_app || echo "warning: could not make the Altium Designer app; Lumen tries again"
+}
+
+# The "Altium Designer" app: a small bundle whose main program is a copy of Wine's loader,
+# so the running Altium is that app to macOS (its name and icon in the Dock and menu bar),
+# not Lumen. Its script finds Lumen and runs Lumen's launcher, which starts Altium with
+# Lumen's Wine and data. Rebuilt when Lumen's Wine changes (launcher checks) or is missing.
+LUMEN_APP="$(cd "$RES/../.." && pwd)"
+altium_app_state() {   # none | current | stale | foreign
+  [ -d "$ALTIUM_APP" ] || { echo none; return; }
+  [ "$(/usr/bin/defaults read "$ALTIUM_APP/Contents/Info" CFBundleIdentifier 2>/dev/null)" = "$ALTIUM_APP_ID" ] ||
+    { echo foreign; return; }
+  if altium_app_matches "$ALTIUM_APP" &&
+     [ "$(/bin/cat "$ALTIUM_APP/Contents/Resources/lumen-app" 2>/dev/null)" = "$LUMEN_APP" ]; then echo current
+  else echo stale; fi
+}
+
+do_app() {
+  local state tmp app x2 version
+  state="$(altium_app_state)"
+  [ "$state" != foreign ] || die "Another app is already called Altium Designer: $ALTIUM_APP"
+  [ -x "$LOADER" ] || die "Wine is missing from Lumen: $LOADER"
+  /bin/mkdir -p "$(dirname "$ALTIUM_APP")" || die "Cannot write to $(dirname "$ALTIUM_APP")"
+  tmp="$(/usr/bin/mktemp -d "$(dirname "$ALTIUM_APP")/.altium-app.XXXXXX")" || die "Cannot write to $(dirname "$ALTIUM_APP")"
+  app="$tmp/Altium Designer.app"
+  /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  /bin/cp "$LOADER" "$app/Contents/MacOS/wine"
+  printf '%s\n' "$LUMEN_APP" > "$app/Contents/Resources/lumen-app"
+  loader_sum > "$app/Contents/Resources/lumen-loader"
+  /bin/cat > "$app/Contents/MacOS/altium" <<'SCRIPT'
+#!/bin/bash
+# Altium Designer, started through Lumen. Lumen made this app and remakes it when needed.
+HERE="$(cd "$(dirname "$0")" && pwd)"; APP="$(cd "$HERE/../.." && pwd)"
+start() { [ -n "$1" ] && [ -f "$1/Contents/Resources/support/launcher.sh" ] &&
+  exec /usr/bin/env LUMEN_ALTIUM_APP="$APP" /bin/bash "$1/Contents/Resources/support/launcher.sh"; }
+start "$(/bin/cat "$APP/Contents/Resources/lumen-app" 2>/dev/null)"
+start /Applications/Lumen.app
+start "$HOME/Applications/Lumen.app"
+start "$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "local.lumen"' 2>/dev/null | /usr/bin/head -1)"
+/usr/bin/osascript -e 'display alert "Lumen is needed" message "Altium Designer runs through Lumen. Put Lumen back in the Applications folder, or install it again." as critical' >/dev/null 2>&1
+exit 1
+SCRIPT
+  /bin/chmod 755 "$app/Contents/MacOS/altium" "$app/Contents/MacOS/wine"
+  x2="$(find_x2)"
+  if [ -z "$x2" ] || ! "$LUMEN_APP/Contents/MacOS/AltiumSetup" --windows-icon "$x2" "$app/Contents/Resources/AppIcon.icns" 2>/dev/null; then
+    /bin/cp "$RES/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+  fi
+  version="$( [ -n "$x2" ] && altium_version "$x2")"
+  /bin/cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Altium Designer</string>
+    <key>CFBundleDisplayName</key><string>Altium Designer</string>
+    <key>CFBundleIdentifier</key><string>$ALTIUM_APP_ID</string>
+    <key>CFBundleExecutable</key><string>altium</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>${version:-1.0}</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHumanReadableCopyright</key><string>Started by Lumen. Altium Designer is Altium's software, installed with your own account; Lumen is not made or supported by Altium.</string>
+</dict>
+</plist>
+PLIST
+  /usr/bin/codesign --force --sign - "$app/Contents/MacOS/wine" 2>/dev/null
+  /usr/bin/codesign --force --sign - "$app" 2>/dev/null || echo "note: could not sign the app (it still runs on this Mac)"
+  if [ -d "$ALTIUM_APP" ]; then
+    /bin/mv "$ALTIUM_APP" "$tmp/old.app" || die "Cannot replace $ALTIUM_APP"
+  fi
+  /bin/mv "$app" "$ALTIUM_APP" || die "Cannot create $ALTIUM_APP"
+  /bin/rm -rf "${tmp:?}"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$ALTIUM_APP" 2>/dev/null
+  echo "Altium Designer app: $ALTIUM_APP"
 }
 
 SM_DLL='C:\\windows\\system32\\wine-tdxinput.dll'
@@ -225,6 +303,7 @@ do_status() {
   [ -f "$WINEPREFIX/drive_c/windows/system32/wine-tdxinput.dll" ] && echo "spacemouse=on" || echo "spacemouse=off"
   [ -f "$HERE/wine-tdxinput.dll" ] && echo "spacemouse_available=yes" || echo "spacemouse_available=no"
   if [ "$state" != missing ] && /usr/bin/grep -q '^"RetinaMode"="y"' "$WINEPREFIX/user.reg" 2>/dev/null; then echo "scale=2"; else echo "scale=1"; fi
+  echo "altium_app=$ALTIUM_APP"; echo "altium_app_state=$(altium_app_state)"
   echo "data=$DATA"; echo "logs=$LOGDIR"
 }
 
@@ -235,9 +314,10 @@ case "${1:-}" in
   display)    need_wine; [ "$(prefix_state)" != missing ] || die "No environment yet"
               case "${2:-}" in 1|2) display_settings "$2" && "$WINESERVER" -w && echo "Display scaling set. It applies the next time Altium starts." ;; *) die "display 1|2" ;; esac ;;
   install)    do_install "${2:-}" ;;
+  app)        do_app ;;
   run)        shift; need_wine; [ -n "${1:-}" ] || die "run <program.exe>"; exec "$WINE" "$@" ;;
   spacemouse) case "${2:-}" in on|off) do_spacemouse "$2" ;; *) die "spacemouse on|off" ;; esac ;;
   adopt)      do_adopt "${2:-}" ;;
   stop)       [ -x "$WINESERVER" ] && "$WINESERVER" -k; echo "Stopped." ;;
-  *) /usr/bin/sed -n '2,13p' "$0"; exit 2 ;;
+  *) /usr/bin/sed -n '2,14p' "$0"; exit 2 ;;
 esac

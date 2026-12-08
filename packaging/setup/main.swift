@@ -9,6 +9,7 @@
 // Other ways to run it:
 //   AltiumSetup --option-key-down          exit status 0 if Option is held (no window)
 //   AltiumSetup --icon out.png             draw Lumen's app icon (1024 px) for the build
+//   AltiumSetup --windows-icon X2.exe out.icns   a Windows program's icon as .icns (WindowsIcon.swift)
 //   AltiumSetup --snapshot out.png [state] [light|dark]
 //       draw the window into a picture and quit (for checking the layout). States:
 //       fresh environment noaltium found installing problem ready running live,
@@ -83,7 +84,8 @@ func snapshot(to path: String, state: String, appearance: String) {
     model.loaded = true
     var s = Status(rosetta: true, prefix: "ready", altium: "/x/X2.exe", altiumVersion: "26.12.2",
                    running: false, spaceMouseDriver: true, spaceMouseAvailable: true, spaceMouseOn: true,
-                   scale: 2, data: "/tmp", logs: "/tmp")
+                   scale: 2, altiumApp: "/Applications/Altium Designer.app", altiumAppState: "current",
+                   data: "/tmp", logs: "/tmp")
     let sampleLog = ["— install · 21:04 —", "Altium's installer is opening. Sign in and finish it in its own window.",
                      "Altium Designer is installed: C:\\Program Files\\Altium\\AD26\\X2.exe"]
     var sheet: Model.Sheet? = nil
@@ -205,6 +207,9 @@ let arguments = CommandLine.arguments
 if let index = arguments.firstIndex(where: { $0 == "--icon" || $0 == "--neutral-icon" }), index + 1 < arguments.count {
     lumenIcon(to: arguments[index + 1])
     exit(0)
+}
+if let index = arguments.firstIndex(of: "--windows-icon"), index + 2 < arguments.count {
+    exit(WindowsIcon.writeICNS(fromExecutable: arguments[index + 1], to: arguments[index + 2]) ? 0 : 1)
 }
 if arguments.contains("--option-key-down") {
     exit(CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate) ? 0 : 1)

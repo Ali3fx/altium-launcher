@@ -5,9 +5,22 @@ WINE="$WINEROOT/bin/wine"; WINESERVER="$WINEROOT/bin/wineserver"
 LOADER="$WINEROOT/lib/wine/x86_64-unix/wine"       # Wine's loader; ntdll.so is beside it
 DATA="${ALTIUM_ON_MAC_HOME:-$HOME/Library/Application Support/Lumen}"
 export WINEPREFIX="$DATA/prefix"                   # the Windows environment (may be a link)
-LOGDIR="$HOME/Library/Logs/Lumen"
+LOGDIR="${LUMEN_LOGS:-$HOME/Library/Logs/Lumen}"
 MARKER="$WINEPREFIX/.altium-on-mac"                # written once our settings are applied
 CONFIG_VERSION=1
+# The separate "Altium Designer" app Lumen makes (engine.sh app): its own name and icon in
+# the Dock, while Wine and the data stay Lumen's. LUMEN_APPS_DIR overrides the folder.
+ALTIUM_APP_ID="local.lumen.altium"
+altium_app_dir() {
+  if [ -n "${LUMEN_APPS_DIR:-}" ]; then echo "$LUMEN_APPS_DIR"
+  elif [ -w /Applications ]; then echo /Applications
+  else echo "$HOME/Applications"; fi
+}
+ALTIUM_APP="$(altium_app_dir)/Altium Designer.app"
+# Checksum of Lumen's loader; the app records it, because signing changes the app's copy.
+loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk '{print $1 "-" $2}'; }
+# Is the app at $1 made from this Lumen's Wine?
+altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/lumen-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
 # How a running Altium shows up in the process list (Wine sets the Windows path as title).
 RUNNING='^[A-Za-z]:\\.*\\X2\.exe'
 
