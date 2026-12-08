@@ -22,8 +22,7 @@ Tested on an M5 Pro, macOS 27.2, with Altium Designer 26.12.2:
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30, see below) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-Known gaps: one unexplained start-up error seen once ("Control 'View…' has no parent window");
-idle CPU use of 30–40 % of a core; Microsoft Edge WebView2 itself cannot draw (it needs
+Known gaps: idle CPU use of 30–40 % of a core; Microsoft Edge WebView2 itself cannot draw (it needs
 DirectComposition), so Altium is set to use its bundled CefSharp browser; the app is not
 notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
 
@@ -102,6 +101,7 @@ drawing fixes, and that Altium's installer starts.
 | 27 | DirectComposition device for frame timing, so Edge WebView2's GPU process no longer crashes |
 | 28 | clear the area under a Direct3D view when it goes away (panel slide stripes) |
 | 30 | painting into another process's window reaches that window (Chromium's software compositor) |
+| 31 | `GetAsyncKeyState` no longer runs window procedures (start-up crash right after installing) |
 
 ## Licence
 

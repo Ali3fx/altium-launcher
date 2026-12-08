@@ -23,6 +23,6 @@ Good to know
   space. It was developed and tested on macOS 27 only; older versions are untried.
 
 What is inside
-Wine (CrossOver 26.3 source with 29 fixes for Altium), DXMT for Direct3D 11 on Metal,
+Wine (CrossOver 26.3 source with 30 fixes for Altium), DXMT for Direct3D 11 on Metal,
 MoltenVK, GnuTLS, FreeType. Licences and the source of the changes are inside the app
 under Contents/Resources/licenses and Contents/Resources/source.

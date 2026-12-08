@@ -1,0 +1,19 @@
+diff -u -r a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c	2026-12-08 14:10:00
++++ b/dlls/win32u/input.c	2026-12-08 14:10:00
+@@ -801,7 +801,14 @@
+ 
+     if (key < 0 || key >= 256) return 0;
+ 
+-    check_for_events( QS_ALLINPUT );
++    /* Only keyboard and mouse events: they are what updates the key state. Handling every
++     * pending event here ran window procedures inside GetAsyncKeyState, which never
++     * happens on Windows. With the Mac driver a "window got focus" event arriving while
++     * Altium Designer polled keys during start-up (it does when the installer that
++     * started it closes) deactivated a form mid-initialisation and Altium failed with
++     * "Access violation ... read of address 00000000000000C8" or "Control 'View...' has
++     * no parent window". */
++    check_for_events( QS_INPUT );
+ 
+     while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+         state = desktop_shm->keystate[key];

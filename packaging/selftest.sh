@@ -60,6 +60,12 @@ if [ "$windows" = 1 ]; then
   fi
   ln -sfn "$ALTIUM_ON_MAC_HOME/prefix" "$BUILDROOT/prefixes/selftest"
   "$E" display 2 >/dev/null
+  # focus moves to the Finder and back while the probe polls keys (patch 31)
+  check "no window messages inside GetAsyncKeyState (patch 31)" "messages inside GetAsyncKeyState: 0 " /bin/sh -c "
+    ( cd '$P' && WINE_MAC_TEST_MOUSE='$BUILDROOT/gaks-mouse.txt' '$E' run 'C:\\probes\\gaks_probe.exe' 12 > '$BUILDROOT/gaks.out' 2>&1 & )
+    for i in \$(seq 1 30); do grep -q ready '$BUILDROOT/gaks.out' 2>/dev/null && break; sleep 0.5; done
+    for i in 1 2 3; do osascript -e 'tell application \"Finder\" to activate' >/dev/null 2>&1; sleep 1; printf '100 move 1 1\\n' > '$BUILDROOT/gaks-mouse.txt'; sleep 1.5; done
+    sleep 6; cat '$BUILDROOT/gaks.out'"
   check "floating panel: left edge resizes (patch 25)"  "nc left down +10"  env ALTIUM_WINE_WORK="$BUILDROOT" "$proj/env/edge_resize_test.sh" selftest
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is

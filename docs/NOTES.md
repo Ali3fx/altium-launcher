@@ -1034,3 +1034,32 @@ producer, so not in the build.
 Other Altium modules that use the browser (HTML reports such as Design Rule Check / Board
 Information, A365 panels) go through the same `WebAppHost` and now use CefSharp too — not
 individually checked.
+
+## Start-up crash after installing: patch 31 (8 Dec)
+
+First fresh install through the app (1.0.3, user test): at the end, Altium's installer started
+Altium, which failed with "Access violation at address 000000010039BB19 in module 'X2.EXE'.
+Read of address 00000000000000C8". winedbg `bt all` on the live process: the main thread was in
+Altium's form-deactivate path (x2+0x15dae6 window procedure → … → x2+0x52c7b4 → 0x1c95c91 →
+error dialog at 0x9a172d/0x3546aa) — the same path as the one-off "Control 'View…' has no parent
+window" of 7 Dec — entered through a callback from inside **`NtUserGetAsyncKeyState`**
+(win32u+0x13384 in the stack). Wine's `GetAsyncKeyState` called `check_for_events(QS_ALLINPUT)`,
+and the Mac driver then handled *every* pending event, including WINDOW_GOT_FOCUS /
+APP_ACTIVATED, which send WM_ACTIVATE, WM_KILLFOCUS etc. So window procedures ran inside a key
+query, which never happens on Windows. Altium polls keys during start-up; when the installer's
+window closed, macOS handed Altium the front and its forms were (de)activated mid-initialisation.
+
+**Patch 31** (`dlls/win32u/input.c`): `GetAsyncKeyState` processes only `QS_INPUT` (keyboard and
+mouse events, which update the key state through the server and run no window procedures), like
+`get_input_state` and `GetCursor`-related code already do.
+`probes/gaks_probe.c` polls `GetAsyncKeyState` without handling messages while the tester moves
+focus to the Finder and back (the test aid re-activates the app): 1.0.3 → 36 messages inside the
+call (0x1f, 0x86, 0x6, 0x1c, 0x8, …); with the patch → 0. In `selftest.sh --windows`.
+
+Also seen in that test: the user ran the app straight from the mounted disk image (works, but
+the app must be in Applications to keep working after the image is ejected), and Altium's
+installer started Altium itself because "Launch Altium Designer" was left ticked on its last
+page (then Altium runs outside the launcher: no SpaceMouse helper, no per-start log).
+Packaging: the 1.0.4 app first came out without the SpaceMouse pieces because it was assembled
+from the fresh repository before `spacemouse/build.sh` had run; `make_app.sh` now warns, and
+`make_release.sh` builds them.
