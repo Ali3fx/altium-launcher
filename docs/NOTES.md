@@ -748,7 +748,7 @@ Side effect of the testing: the spare prefix `prefixes/net48` hung in its prefix
 (`rundll32 … Wow64Install`, idle for 2 min) and its wineserver was killed; treat that prefix as
 unusable until it is recreated.
 
-## "Control 'View…' has no parent window" (7 Dec, open)
+## "Control 'View…' has no parent window" (7 Dec; solved 8 Dec, patch 33 — see the last section)
 
 Reported right after patch 25, in a session started 18:12 (title still "No License", so within
 the first minute; `LastWorkspace` shows a second of the user's projects added
@@ -1064,7 +1064,7 @@ Packaging: the 1.0.4 app first came out without the SpaceMouse pieces because it
 from the fresh repository before `spacemouse/build.sh` had run; `make_app.sh` now warns, and
 `make_release.sh` builds them.
 
-## "Control 'View…' has no parent window" when opening a PCB (8 Dec, not reproduced; patch 32)
+## "Control 'View…' has no parent window" when opening a PCB (8 Dec; first attempt, patch 32)
 
 Fresh install (1.0.4), project opened, double-click on the PcbDoc in the Projects panel → Altium's
 error dialog "Control 'View4339568064' has no parent window at 00000001003A377C". winedbg stack:
@@ -1092,3 +1092,66 @@ comes back: `grep '^activation:' ~/Library/Logs/Altium\ on\ Mac/altium-*.log` ar
 shows which window was active, how it became active and what hid it.
 Also noted: the fresh install registered Altium under a new {GUID} (C563C165-…); the set-up
 engine's `altium_settings` follows ProgramData, so it handled it.
+
+## "Control 'View…' has no parent window": solved — patch 33 (8 Dec)
+
+**Trigger** (reproducible every time): open a project through **File → Open Project** (Altium's
+WPF dialog). Opening a PCB has nothing to do with it, and neither does being started by the
+installer (an early guess: the first two cases happened to be installer-started sessions).
+
+**What Altium does after the dialog closes** (the same on Windows and Wine):
+1. Shows its floating panel container (`TClientBarControl`, `WS_POPUP`, ex style `0x100`) with
+   `SW_SHOWNA`, then Delphi's `BringToFront` = `SetWindowPos(HWND_TOP, SWP_NOMOVE|SWP_NOSIZE)`
+   (x2+0x39bcb0 → `TWinControl.SetZOrder` x2+0x3a9ab0), called from a loop over the layout's
+   panels (x2+0x1c15d08). That activates the container — on Windows too (`probes/bringtofront_probe.c`,
+   run in a Windows 11 VM: identical output).
+2. Moves the Messages panel (`TMessageListForm`) into the container inside a `TViewComponent`;
+   the Messages panel gets the focus.
+3. About a second later the layout change (posted message 0x411): hides the view, destroys the
+   Messages panel (focus moves to the hidden view — same on both), **destroys the view**, then
+   hides the container. The container is still active, so the main form is activated (also on
+   Windows: `probes/winevent_watch.c` in the VM shows hide → foreground in that order).
+
+**The difference** (`probes/destroy_focus_probe.c`, Windows 11 vs Wine): when the view — hidden,
+holding the focus — is destroyed, Windows moves the focus to its parent (WM_KILLFOCUS /
+WM_SETFOCUS); Wine dropped it silently. Wine's `user_destroy_window` only moved focus through the
+`ShowWindow(SW_HIDE)` it does for a *visible* child, and only when that child itself had focus;
+Windows also does it for a hidden window and when the focus is on a descendant (one level at a
+time, up to the parent). So under Wine the VCL still had the destroyed view as the form's focused
+control; activating the main form sent `CM_DEACTIVATE` to that form, whose handler asked the view
+for a handle → `TWinControl.CreateWnd` with no parent → the error, and Altium later crashed on the
+half-built state.
+
+**Patch 33** (`dlls/win32u/window.c`, `user_destroy_window`): for a child window being destroyed,
+while the focus is the window or one of its descendants, move it one level up (NtUserSetFocus to
+the parent) until it reaches the window's parent; stop if refused or if the program moves it
+elsewhere. `destroy_focus_probe` now prints the same messages as Windows in all four cases
+(self-test check). Confirmed by the user: File → Open Project no longer shows the error.
+
+**How it was found** (tools kept for next time):
+- `WINE_LOG_ACTIVATION=2` (patch 32, extended): focus changes, `SetParent` calls, the Mac driver's
+  focus hand-overs (`mac-give-focus`, `mac-got-focus`, `cocoa-key`, `cocoa-retry-key`), and for
+  activations and lost focus the system call plus return addresses into X2.exe found on the stack
+  (`activation-stack:`; syscall numbers are in `dlls/win32u/win32syscalls.h`, 0x15a7 =
+  NtUserSetWindowPos). `WINE_LOG_WINDOWS=TViewComponent,TMessageListForm,…` adds show/hide,
+  re-parenting and destruction of those classes with stacks. Set through `launch.env` in the data
+  folder; delete it afterwards.
+- `probes/activation_watch.c` (polls active/focus/foreground and container visibility) and
+  `probes/winevent_watch.c` (WinEvent hook: the exact order of focus, show/hide, re-parenting,
+  create/destroy) run unchanged on Windows and Wine; comparing their logs found the step. Note:
+  Wine does not report every window destruction as `EVENT_OBJECT_DESTROY`, which first looked
+  like a skipped step.
+- winedbg breakpoints with a command file (`break *0x1003a9b3c`, then `info reg`/`bt`/`cont`
+  repeated) give real stacks; detaching winedbg ends Altium.
+- A Windows 11 VM (Parallels) with `prlctl exec <vm> --current-user <exe>`; files reach it through
+  the shared `\\Mac\Home\Downloads`.
+
+**Ruled out on the way:** WS_EX_NOACTIVATE (the container doesn't have it); macOS making the
+container key by itself; clicks not re-activating the main window (`probes/raise_click_probe.c`);
+focus moved by `SetParent` (`probes/focus_showna_probe.c`).
+
+**Side finding, not fixed:** CrossOver hack #18896 keeps `WINDOW_GOT_FOCUS` events caused by
+Wine's own `makeFocused`; when one is handled late it re-activates the window Wine had activated
+before (seen as a brief TDocumentForm/TClientBarControl flip inside one `SetWindowPos`). Harmless
+here, but a candidate if activation ever flips unexpectedly.
+

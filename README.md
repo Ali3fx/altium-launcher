@@ -19,12 +19,11 @@ Tested on an M5 Pro, macOS 27.2, with Altium Designer 26.12.2:
 | Schematic and PCB editing, 3D view, outputs, saving | Direct3D 11 through DXMT; Direct2D fixes (patches 6, 7, 9, 21, 23) |
 | Mac window behaviour | one Dock icon, native title bar and full screen, smooth dragging, tiling (16–22) |
 | Floating panels resize by their edges | patch 25 |
+| Opening projects (File → Open Project) | patch 33 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30, see below) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-Known gaps: an intermittent "Control 'View…' has no parent window" when a PCB opens (Altium's
-panel-layout change hides the active window; not reproduced yet, the app now logs activation
-for it); idle CPU use of 30–40 % of a core; Microsoft Edge WebView2 itself cannot draw (it needs
+Known gaps: idle CPU use of 30–40 % of a core; Microsoft Edge WebView2 itself cannot draw (it needs
 DirectComposition), so Altium is set to use its bundled CefSharp browser; the app is not
 notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
 
@@ -104,7 +103,8 @@ drawing fixes, and that Altium's installer starts.
 | 28 | clear the area under a Direct3D view when it goes away (panel slide stripes) |
 | 30 | painting into another process's window reaches that window (Chromium's software compositor) |
 | 31 | `GetAsyncKeyState` no longer runs window procedures (start-up crash right after installing) |
-| 32 | opt-in activation log (`WINE_LOG_ACTIVATION=1`, on in the app) for focus/activation problems |
+| 32 | opt-in activation log (`WINE_LOG_ACTIVATION=1`, on in the app; `=2` adds focus, stacks, Mac focus hand-overs) |
+| 33 | destroying a hidden window that holds the focus moves the focus to its parent, as on Windows ("Control 'View…' has no parent window" after File → Open Project) |
 
 ## Licence
 

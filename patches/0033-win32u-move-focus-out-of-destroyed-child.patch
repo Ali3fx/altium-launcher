@@ -1,0 +1,31 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5644,6 +5644,28 @@
+     }
+ 
+     if (!is_window( hwnd )) return TRUE;
++
++    /* Windows moves the focus out of a child window that is destroyed also when the
++     * window is hidden (no SW_HIDE above) or the focus is on one of its children: one
++     * level at a time up to the window's parent, with WM_KILLFOCUS/WM_SETFOCUS each time.
++     * Without this the focus was simply gone, and a program that tracks the focused
++     * control (Delphi's VCL) kept pointing at the destroyed window: Altium Designer then
++     * failed with "Control 'View...' has no parent window" after opening a project. */
++    if (is_child)
++    {
++        HWND focus = get_focus();
++
++        while (focus && (focus == hwnd || NtUserIsChild( hwnd, focus )))
++        {
++            HWND up = NtUserGetAncestor( focus, GA_PARENT );
++
++            if (!up || up == get_desktop_window()) break;
++            NtUserSetFocus( up );
++            if (get_focus() != up) break;  /* refused, or the program moved it elsewhere */
++            focus = up;
++        }
++        if (!is_window( hwnd )) return TRUE;
++    }
+ 
+     /* Recursively destroy child windows */
+     if (!is_child)

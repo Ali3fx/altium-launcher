@@ -1,7 +1,14 @@
-diff -u -r a/dlls/win32u/input.c b/dlls/win32u/input.c
---- a/dlls/win32u/input.c	2026-12-08 15:45:23
-+++ b/dlls/win32u/input.c	2026-12-08 15:46:10
-@@ -2005,6 +2005,7 @@
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1966,6 +1966,7 @@
+     }
+     SERVER_END_REQ;
+     if (!ret) return 0;
++    if (previous != hwnd) log_focus( "focus", hwnd, previous );
+     if (previous == hwnd) return previous;
+ 
+     if (previous)
+@@ -2005,6 +2006,7 @@
  
      TRACE( "hwnd %p, previous %p, mouse %u, focus %u, new_active_thread_id %04x\n",
             hwnd, previous, mouse, focus, new_active_thread_id );
@@ -9,30 +16,58 @@ diff -u -r a/dlls/win32u/input.c b/dlls/win32u/input.c
  
      if (previous == hwnd)
      {
-diff -u -r a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
---- a/dlls/win32u/win32u_private.h	2026-12-08 15:45:23
-+++ b/dlls/win32u/win32u_private.h	2026-12-08 15:46:10
-@@ -55,6 +55,7 @@
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -55,6 +55,9 @@
  extern void register_window_surface( struct window_surface *old,
                                       struct window_surface *new );
  extern void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info );
 +extern void log_activation( const char *what, HWND hwnd, HWND other, int value );
++extern void log_focus( const char *what, HWND hwnd, HWND other );
++extern void log_window_op( const char *what, HWND hwnd, HWND other, int value );
  extern struct window_surface *create_shm_surface( HWND hwnd, HWND parent, const RECT *visible_rect,
                                                    struct window_surface *old_surface );
  extern void process_surface_message( struct flush_shm_surface_params *params );
-diff -u -r a/dlls/win32u/window.c b/dlls/win32u/window.c
---- a/dlls/win32u/window.c	2026-12-08 15:45:23
-+++ b/dlls/win32u/window.c	2026-12-08 15:46:10
-@@ -4448,6 +4448,44 @@
- }
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -611,6 +611,9 @@
+         return 0;
+     }
  
- /*******************************************************************
++    log_focus( "setparent", full_handle, parent );
++    log_window_op( "setparent-op", full_handle, parent, 0 );
++
+     /* Windows hides the window first, then shows it again
+      * including the WM_SHOWWINDOW messages and all */
+     was_visible = NtUserShowWindow( hwnd, SW_HIDE );
+@@ -4055,6 +4058,9 @@
+     BOOL ret = FALSE;
+ 
+     orig_flags = winpos->flags;
++    if (winpos->flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW))
++        log_window_op( (winpos->flags & SWP_HIDEWINDOW) ? "swp-hide" : "swp-show", winpos->hwnd,
++                       NtUserGetAncestor( winpos->hwnd, GA_PARENT ), winpos->flags );
+ 
+     /* First, check z-order arguments.  */
+     if (!(winpos->flags & SWP_NOZORDER))
+@@ -4445,8 +4451,111 @@
+     if ((style & (WS_POPUP|WS_CHILD)) == WS_CHILD) return FALSE;
+     if (style & WS_MINIMIZE) return FALSE;
+     return !(style & WS_DISABLED);
++}
++
++/*******************************************************************
 + *         log_activation
 + *
-+ * WINE_LOG_ACTIVATION=1: one line on stderr for every activation change, every
-+ * foreground change and every show/hide of a top-level window, with class names. Cheap
-+ * enough to keep on, for problems that depend on which window is active when (Altium
-+ * Designer's "Control 'View...' has no parent window" when a panel layout is applied).
++ * WINE_LOG_ACTIVATION=1: one line on stderr for every activation change and every
++ * show/hide of a top-level window, with class names. Cheap enough to keep on, for
++ * problems that depend on which window is active when (Altium Designer's "Control
++ * 'View...' has no parent window").
++ * WINE_LOG_ACTIVATION=2 (debugging, many lines) adds focus changes, SetParent calls,
++ * the Mac driver's focus hand-overs, and for activations and lost focus the system call
++ * and the return addresses into the main program found on the stack. With
++ * WINE_LOG_WINDOWS=<class>,<class>... it also logs, with stacks, show/hide, re-parenting
++ * and destruction of windows of those classes.
 + */
 +static void class_of( HWND hwnd, char *buf, size_t size )
 +{
@@ -47,28 +82,87 @@ diff -u -r a/dlls/win32u/window.c b/dlls/win32u/window.c
 +    buf[i] = 0;
 +}
 +
-+void log_activation( const char *what, HWND hwnd, HWND other, int value )
++static int activation_log_level(void)
 +{
-+    static int enabled = -1;
-+    char cls[64], other_cls[64];
++    static int level = -1;
 +
-+    if (enabled < 0)
++    if (level < 0)
 +    {
 +        const char *env = getenv( "WINE_LOG_ACTIVATION" );
-+        enabled = env && *env && *env != '0';
++        level = env && *env ? atoi( env ) : 0;
++        if (level < 0) level = 0;
 +    }
-+    if (!enabled) return;
++    return level;
++}
++
++/* The system call that led here and the return addresses into the main program found
++ * on the caller's stack, newest first (a scan, so some may be stale). */
++static void log_stack(void)
++{
++#ifdef __x86_64__
++    TEB *teb = NtCurrentTeb();
++    const BYTE *frame = *(const BYTE **)((const BYTE *)teb + 0x378);  /* ntdll's current syscall frame */
++    const BYTE *base = teb->Peb->ImageBaseAddress;
++    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
++    ULONG_PTR start = (ULONG_PTR)base, end = start + nt->OptionalHeader.SizeOfImage;
++    const ULONG_PTR *sp, *top = teb->Tib.StackBase;
++    char line[1024];
++    int len, count = 0;
++
++    if (!frame) return;
++    sp = *(const ULONG_PTR **)(frame + 0x88);  /* the caller's rsp */
++    len = snprintf( line, sizeof(line), "activation-stack: syscall %#x", *(const DWORD *)(frame + 0xb0) );
++    for (; sp < top && count < 24 && len < sizeof(line) - 24; sp++)
++        if (*sp > start && *sp < end)
++        {
++            len += snprintf( line + len, sizeof(line) - len, " +%#lx", (unsigned long)(*sp - start) );
++            count++;
++        }
++    fprintf( stderr, "%s\n", line );
++#endif
++}
++
++void log_activation( const char *what, HWND hwnd, HWND other, int value )
++{
++    char cls[64], other_cls[64];
++
++    if (!activation_log_level()) return;
 +    class_of( hwnd, cls, sizeof(cls) );
 +    class_of( other, other_cls, sizeof(other_cls) );
 +    fprintf( stderr, "activation: %u %04x %s %p [%s] %p [%s] %d\n", (unsigned int)NtGetTickCount(),
 +             (unsigned int)GetCurrentThreadId(), what, hwnd, cls, other, other_cls, value );
++    if (activation_log_level() >= 2 &&
++        ((!strncmp( what, "activate", 8 ) && hwnd) || (!strcmp( what, "focus" ) && !hwnd)))
++        log_stack();
 +}
 +
-+/*******************************************************************
++/* Level 2 only: focus changes and SetParent calls. */
++void log_focus( const char *what, HWND hwnd, HWND other )
++{
++    if (activation_log_level() >= 2) log_activation( what, hwnd, other, 0 );
+ }
+ 
++/* Level 2 only, windows of the classes in WINE_LOG_WINDOWS: with a stack. */
++void log_window_op( const char *what, HWND hwnd, HWND other, int value )
++{
++    static const char *classes;
++    char cls[64], pat[70], list[512];
++
++    if (activation_log_level() < 2) return;
++    if (!classes && !(classes = getenv( "WINE_LOG_WINDOWS" ))) classes = "";
++    if (!*classes) return;
++    class_of( hwnd, cls, sizeof(cls) );
++    snprintf( pat, sizeof(pat), ",%s,", cls );
++    snprintf( list, sizeof(list), ",%s,", classes );
++    if (!strstr( list, pat )) return;
++    log_activation( what, hwnd, other, value );
++    log_stack();
++}
++
+ /*******************************************************************
   *         activate_other_window
   *
-  * Activates window other than hwnd.
-@@ -4931,6 +4969,8 @@
+@@ -4931,6 +5040,8 @@
      UINT new_swp, swp = 0, context;
  
      TRACE( "hwnd=%p, cmd=%d, was_visible %d\n", hwnd, cmd, was_visible );
@@ -77,12 +171,127 @@ diff -u -r a/dlls/win32u/window.c b/dlls/win32u/window.c
  
      context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ));
  
-@@ -5051,6 +5091,8 @@
-     if (cmd == SW_HIDE)
+@@ -5052,6 +5163,8 @@
      {
          HWND hFocus;
-+
-+        if (hwnd == get_active_window()) log_activation( "hide-active", hwnd, 0, 0 );
  
++        if (hwnd == get_active_window()) log_activation( "hide-active", hwnd, 0, 0 );
++
          /* FIXME: This will cause the window to be activated irrespective
           * of whether it is owned by the same thread. Has to be done
+          * asynchronously.
+@@ -5568,6 +5681,7 @@
+ 
+ BOOL WINAPI NtUserDestroyWindow( HWND hwnd )
+ {
++    log_window_op( "destroy", hwnd, NtUserGetAncestor( hwnd, GA_PARENT ), 0 );
+     return user_destroy_window( hwnd, TRUE );
+ }
+ 
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -756,6 +756,9 @@
+             {
+                 if (![triedWindows containsObject:window] && [window canBecomeKeyWindow])
+                 {
++                    if (macdrv_log_focus_level())
++                        fprintf(stderr, "activation: - main cocoa-retry-key %p [-] %p [rejected] 0\n",
++                                macdrv_get_window_hwnd((macdrv_window)window), macdrv_get_window_hwnd(event->window));
+                     [window makeKeyWindow];
+                     break;
+                 }
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3126,6 +3126,10 @@
+ 
+         /* CrossOver Hack #18896: don't return here based on causing_becomeKeyWindow */
+ 
++        if (macdrv_log_focus_level())
++            fprintf(stderr, "activation: - main cocoa-key %p [-] %p [caused] %ld\n", self.hwnd,
++                    causing_becomeKeyWindow ? causing_becomeKeyWindow.hwnd : NULL,
++                    (long)[[NSApp currentEvent] type]);
+         [controller windowGotFocus:self];
+     }
+ 
+@@ -3588,8 +3592,26 @@
+     [window.queue discardEventsMatchingMask:-1 forWindow:window];
+     [window release];
+ }
++}
++
++/***********************************************************************
++ *              macdrv_log_focus_level
++ *
++ * Non-zero when WINE_LOG_ACTIVATION is 2 or more: log focus hand-overs between Wine
++ * and Cocoa (debugging aid).
++ */
++int macdrv_log_focus_level(void)
++{
++    static int level = -1;
++    if (level < 0)
++    {
++        const char *env = getenv("WINE_LOG_ACTIVATION");
++        level = env && atoi(env) >= 2;
++    }
++    return level;
+ }
+ 
++
+ /***********************************************************************
+  *              macdrv_get_window_hwnd
+  *
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -527,6 +527,7 @@
+         CGRect frame, void* hwnd, macdrv_event_queue queue);
+ extern void macdrv_destroy_cocoa_window(macdrv_window w);
+ extern void* macdrv_get_window_hwnd(macdrv_window w);
++extern int macdrv_log_focus_level(void);
+ extern void macdrv_set_cocoa_window_features(macdrv_window w,
+         const struct macdrv_window_features* wf);
+ extern void macdrv_set_cocoa_window_state(macdrv_window w,
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -641,6 +641,15 @@
+     return TRUE;
+ }
+ 
++
++/* WINE_LOG_ACTIVATION=2: one line per focus hand-over between Wine and Cocoa, next to
++ * win32u's activation lines, to tell which side activated a window. */
++static void log_mac_focus(const char *what, HWND hwnd, unsigned long extra)
++{
++    if (!macdrv_log_focus_level()) return;
++    fprintf(stderr, "activation: %u %04x %s %p [-] %p [fg] %lu\n", (unsigned int)NtGetTickCount(),
++            (unsigned int)GetCurrentThreadId(), what, hwnd, NtUserGetForegroundWindow(), extra);
++}
+ 
+ /***********************************************************************
+  *              set_focus
+@@ -659,6 +668,7 @@
+     if (data->cocoa_window && data->on_screen)
+     {
+         BOOL activate = activate_on_focus_time && (NtGetTickCount() - activate_on_focus_time < 2000);
++        log_mac_focus("mac-give-focus", hwnd, raise);
+         /* Set Mac focus */
+         macdrv_give_cocoa_window_focus(data->cocoa_window, activate);
+         activate_on_focus_time = 0;
+@@ -704,7 +714,10 @@
+     info.cbSize = sizeof(info);
+     if (NtUserGetGUIThreadInfo(NtUserGetWindowThread(data->hwnd, NULL), &info) && info.hwndFocus &&
+         (data->hwnd == info.hwndFocus || NtUserIsChild(data->hwnd, info.hwndFocus)))
++    {
++        log_mac_focus("mac-show-focus", data->hwnd, 0);
+         set_focus(info.hwndFocus, FALSE);
++    }
+     if (activate)
+         activate_on_focus_time = 0;
+ }
+@@ -2133,6 +2146,7 @@
+           hwnd, event->window, event->window_got_focus.serial, NtUserIsWindowEnabled(hwnd),
+           NtUserIsWindowVisible(hwnd), style, get_focus(), get_active_window(), NtUserGetForegroundWindow());
+ 
++    log_mac_focus("mac-got-focus", hwnd, event->window_got_focus.serial);
+     if (can_window_become_foreground(hwnd) && !(style & WS_MINIMIZE))
+     {
+         TRACE("setting foreground window to %p\n", hwnd);

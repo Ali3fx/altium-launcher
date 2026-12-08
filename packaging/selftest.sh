@@ -49,6 +49,7 @@ check "SpaceMouse library loads"                "create Device: 00000000" run td
 check "SpaceMouse support off"                  "is off"                "$E" spacemouse off
 check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden, before repaint: 0 blue" run slide_probe.exe 20 30 2
 check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
+check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
 
 if [ "$windows" = 1 ]; then
