@@ -1063,3 +1063,32 @@ page (then Altium runs outside the launcher: no SpaceMouse helper, no per-start 
 Packaging: the 1.0.4 app first came out without the SpaceMouse pieces because it was assembled
 from the fresh repository before `spacemouse/build.sh` had run; `make_app.sh` now warns, and
 `make_release.sh` builds them.
+
+## "Control 'View…' has no parent window" when opening a PCB (8 Dec, not reproduced; patch 32)
+
+Fresh install (1.0.4), project opened, double-click on the PcbDoc in the Projects panel → Altium's
+error dialog "Control 'View4339568064' has no parent window at 00000001003A377C". winedbg stack:
+message loop → posted message 0x411 → x2+0x1b1f894 … (code that references "WorkspaceManager",
+"DesktopLayout", "TPanelFrameSection": Altium applying the PCB editor's panel layout) →
+x2+0xac1d22 `ShowWindow(h, SW_HIDE)` (the same routine shows that window with `SW_SHOWNA`) →
+the hidden window was the **active** window, so win32u `activate_other_window` → WM_ACTIVATE to
+the main form → VCL `SetFocus` → WM_SETFOCUS → `SendMessage(CM_DEACTIVATE=0xB001)` to the
+previous active form → Altium's deactivate handler touches the new PCB view, which has no
+parent yet → exception → error dialog (x2+0x9a172d/0x3546aa). Same chain as the one-off of 7 Dec.
+At that moment the session had a hidden floating panel container (`TClientBarControl`, popup,
+owned by the main form, 1655x900 px at 687,740) — the likely window that was active.
+
+Not reproduced: in a traced session (`+win`) the same double-click, also after validating the
+project and with License Management open, opened the PCB cleanly and no floating container ever
+existed. Ruled out with `probes/showna_probe.c` (+ the test aid's clicks): Wine does not activate
+a `SW_SHOWNA` window, respects `MA_NOACTIVATE`, and re-activates the main window when it is
+clicked while an owned popup is active — all as on Windows.
+
+**Patch 32** (`dlls/win32u`): `WINE_LOG_ACTIVATION=1` writes one line per activation change
+(`activate` / `activate-mouse`, new and previous window with class names), per show/hide of a
+top-level window, and `hide-active` when the active window is hidden — to stderr, i.e. the
+per-start Altium log. The launcher sets it by default (a few lines per minute). When the error
+comes back: `grep '^activation:' ~/Library/Logs/Altium\ on\ Mac/altium-*.log` around the time
+shows which window was active, how it became active and what hid it.
+Also noted: the fresh install registered Altium under a new {GUID} (C563C165-…); the set-up
+engine's `altium_settings` follows ProgramData, so it handled it.

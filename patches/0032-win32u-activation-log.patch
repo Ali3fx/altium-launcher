@@ -1,0 +1,88 @@
+diff -u -r a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c	2026-12-08 15:45:23
++++ b/dlls/win32u/input.c	2026-12-08 15:46:10
+@@ -2005,6 +2005,7 @@
+ 
+     TRACE( "hwnd %p, previous %p, mouse %u, focus %u, new_active_thread_id %04x\n",
+            hwnd, previous, mouse, focus, new_active_thread_id );
++    if (previous != hwnd) log_activation( mouse ? "activate-mouse" : "activate", hwnd, previous, focus );
+ 
+     if (previous == hwnd)
+     {
+diff -u -r a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h	2026-12-08 15:45:23
++++ b/dlls/win32u/win32u_private.h	2026-12-08 15:46:10
+@@ -55,6 +55,7 @@
+ extern void register_window_surface( struct window_surface *old,
+                                      struct window_surface *new );
+ extern void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info );
++extern void log_activation( const char *what, HWND hwnd, HWND other, int value );
+ extern struct window_surface *create_shm_surface( HWND hwnd, HWND parent, const RECT *visible_rect,
+                                                   struct window_surface *old_surface );
+ extern void process_surface_message( struct flush_shm_surface_params *params );
+diff -u -r a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c	2026-12-08 15:45:23
++++ b/dlls/win32u/window.c	2026-12-08 15:46:10
+@@ -4448,6 +4448,44 @@
+ }
+ 
+ /*******************************************************************
++ *         log_activation
++ *
++ * WINE_LOG_ACTIVATION=1: one line on stderr for every activation change, every
++ * foreground change and every show/hide of a top-level window, with class names. Cheap
++ * enough to keep on, for problems that depend on which window is active when (Altium
++ * Designer's "Control 'View...' has no parent window" when a panel layout is applied).
++ */
++static void class_of( HWND hwnd, char *buf, size_t size )
++{
++    WCHAR name[64];
++    UNICODE_STRING str = { 0, sizeof(name) - sizeof(WCHAR), name };
++    INT len, i;
++
++    buf[0] = 0;
++    if (!hwnd) { snprintf( buf, size, "-" ); return; }
++    len = NtUserGetClassName( hwnd, FALSE, &str );
++    for (i = 0; i < len && i < (INT)size - 1; i++) buf[i] = name[i] < 0x80 ? name[i] : '?';
++    buf[i] = 0;
++}
++
++void log_activation( const char *what, HWND hwnd, HWND other, int value )
++{
++    static int enabled = -1;
++    char cls[64], other_cls[64];
++
++    if (enabled < 0)
++    {
++        const char *env = getenv( "WINE_LOG_ACTIVATION" );
++        enabled = env && *env && *env != '0';
++    }
++    if (!enabled) return;
++    class_of( hwnd, cls, sizeof(cls) );
++    class_of( other, other_cls, sizeof(other_cls) );
++    fprintf( stderr, "activation: %u %04x %s %p [%s] %p [%s] %d\n", (unsigned int)NtGetTickCount(),
++             (unsigned int)GetCurrentThreadId(), what, hwnd, cls, other, other_cls, value );
++}
++
++/*******************************************************************
+  *         activate_other_window
+  *
+  * Activates window other than hwnd.
+@@ -4931,6 +4969,8 @@
+     UINT new_swp, swp = 0, context;
+ 
+     TRACE( "hwnd=%p, cmd=%d, was_visible %d\n", hwnd, cmd, was_visible );
++    if (!(style & WS_CHILD) && (was_visible != (cmd != SW_HIDE)))
++        log_activation( cmd == SW_HIDE ? "hide" : "show", hwnd, get_window_relative( hwnd, GW_OWNER ), cmd );
+ 
+     context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ));
+ 
+@@ -5051,6 +5091,8 @@
+     if (cmd == SW_HIDE)
+     {
+         HWND hFocus;
++
++        if (hwnd == get_active_window()) log_activation( "hide-active", hwnd, 0, 0 );
+ 
+         /* FIXME: This will cause the window to be activated irrespective
+          * of whether it is owned by the same thread. Has to be done

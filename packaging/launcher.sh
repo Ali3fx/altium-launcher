@@ -61,6 +61,9 @@ if [ -s "$DATA/launch.env" ]; then
   done < "$DATA/launch.env"
 fi
 export WINEDLLOVERRIDES="mshtml=d"             # no Gecko download prompt
+# One line per window activation and top-level show/hide (patch 32), so a problem that
+# depends on which window was active can be read from the log afterwards. Cheap.
+export WINE_LOG_ACTIVATION="${WINE_LOG_ACTIVATION:-1}"
 export WINEPRELOADERAPPNAME="Altium Designer"  # name in the Mac menu bar
 
 # When Altium has exited, stop what it leaves behind in the environment (browser helper
