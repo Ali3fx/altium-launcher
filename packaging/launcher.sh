@@ -1,7 +1,7 @@
 #!/bin/bash
-# Main program of "Altium Designer.app". The app is self-contained: Wine (our patched
+# Main program of Lumen.app. The app is self-contained: Wine (our patched
 # build, with DXMT) is in Contents/Resources/wine; Altium itself and everything that
-# changes live in ~/Library/Application Support/Altium on Mac.
+# changes live in ~/Library/Application Support/Lumen.
 #
 # If something is missing (Rosetta, the Windows environment, Altium) this becomes the
 # set-up window (Contents/MacOS/AltiumSetup). Holding Option while the app opens, or

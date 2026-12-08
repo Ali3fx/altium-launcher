@@ -5,7 +5,7 @@
 #
 #   --rebuild   build Wine again even if a release build exists
 #   --no-test   skip selftest.sh
-#   the rest goes to make_app.sh:  --install  --dmg <file>  --neutral-icon  --dxmt <dir>
+#   the rest goes to make_app.sh:  --install  --dmg <file>  --dxmt <dir>
 #
 # Steps:
 # 1. Wine and its libraries, relocatable, from pristine sources plus patches/, in

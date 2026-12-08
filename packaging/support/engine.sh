@@ -1,5 +1,5 @@
 #!/bin/bash
-# The set-up steps behind "Altium Designer.app". The set-up window runs these; they
+# The set-up steps behind Lumen.app. The set-up window runs these; they
 # work from a terminal too:
 #   engine.sh status                      what is in place (name=value lines)
 #   engine.sh rosetta                     install Apple's Rosetta (accepts its licence)

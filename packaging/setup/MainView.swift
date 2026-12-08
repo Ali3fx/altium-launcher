@@ -21,7 +21,7 @@ struct MainView: View {
             Spacer(minLength: 20)
 
             VStack(spacing: 12) {
-                Text("Version \(model.appVersion) · Not made or endorsed by Altium")
+                Text("Lumen \(model.appVersion) · Not made or endorsed by Altium")
                     .font(Style.font(11)).foregroundStyle(.tertiary)
                 HStack(spacing: 10) {
                     FooterTile(title: "Settings", symbol: "gearshape") { model.sheet = .settings }
@@ -65,7 +65,7 @@ struct MainView: View {
 
     private var title: String {
         switch model.screen {
-        case .loading, .setup: return "Altium Designer on Mac"
+        case .loading, .setup: return "Lumen"
         case .working(.rosetta): return "Installing Rosetta"
         case .working(.environment): return "Creating the Windows environment"
         case .working(.altium): return "Installing Altium Designer"
@@ -80,7 +80,7 @@ struct MainView: View {
         switch model.screen {
         case .loading: return "Checking this Mac…"
         case .setup(.rosetta):
-            return "Set up once, then Altium Designer opens like any Mac app. No virtual machine, no Windows licence."
+            return "Altium Designer on your Mac. Set up once, then it opens like any Mac app: no virtual machine, no Windows licence."
         case .setup(.environment):
             return "Next, a private Windows environment for Altium. Nothing else on this Mac is changed."
         case .setup(.altium):
@@ -91,7 +91,7 @@ struct MainView: View {
         case .problem: return model.problem ?? ""
         case .ready:
             let version = s.altiumVersion.isEmpty ? "" : " \(s.altiumVersion)"
-            return "Altium Designer\(version) is set up. From now on the app opens it directly."
+            return "Altium Designer\(version) is set up. From now on Lumen opens it directly."
         case .running: return "It has its own window and Dock icon."
         }
     }
@@ -168,7 +168,7 @@ struct MainView: View {
             Notice(text: "On the installer’s last page, untick “Launch Altium Designer”. When it closes, choose Open Altium Designer here.",
                    symbol: "lightbulb")
         case .ready:
-            Notice(text: "To come back to this window later, hold Option while you open the app.", symbol: "option")
+            Notice(text: "To come back to this window later, hold Option while you open Lumen.", symbol: "option")
         default:
             EmptyView()
         }
@@ -294,8 +294,8 @@ struct ReadyCard: View {
                 HStack {
                     Text("Your files").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Show in Finder") { model.reveal(model.documentsPath) }
-                        .buttonStyle(.link).disabled(model.documentsPath.isEmpty)
+                    SecondaryButton(title: "Show in Finder") { model.reveal(model.documentsPath) }
+                        .disabled(model.documentsPath.isEmpty)
                 }
             }
             .font(Style.font(13))

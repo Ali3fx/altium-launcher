@@ -1,4 +1,4 @@
-// AltiumSetup: the set-up window of "Altium Designer.app".
+// AltiumSetup: the set-up window of Lumen.app, which runs Altium Designer on the Mac.
 //
 // The app's launcher script turns into this program when something is missing
 // (Rosetta, the Windows environment, Altium itself) or when Option is held while
@@ -8,7 +8,7 @@
 //
 // Other ways to run it:
 //   AltiumSetup --option-key-down          exit status 0 if Option is held (no window)
-//   AltiumSetup --neutral-icon out.png     draw the app icon used when Altium's own is not at hand
+//   AltiumSetup --icon out.png             draw Lumen's app icon (1024 px) for the build
 //   AltiumSetup --snapshot out.png [state] [light|dark]
 //       draw the window into a picture and quit (for checking the layout). States:
 //       fresh environment noaltium found installing problem ready running live,
@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hosting = NSHostingController(rootView: MainView(model: model))
         hosting.sizingOptions = []   // the window keeps the size set below
         window = NSWindow(contentViewController: hosting)
-        window.title = "Altium Designer Setup"
+        window.title = "Lumen"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -42,11 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Altium Designer on Mac", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About Lumen", action: #selector(showAbout), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Altium Designer Setup", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Lumen", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowItem.submenu = windowMenu
         let helpItem = NSMenuItem(); main.addItem(helpItem)
         let help = NSMenu(title: "Help")
-        help.addItem(withTitle: "Altium Designer on Mac Help", action: #selector(showHelp), keyEquivalent: "?")
+        help.addItem(withTitle: "Lumen Help", action: #selector(showHelp), keyEquivalent: "?")
         help.addItem(withTitle: "Activity", action: #selector(showActivity), keyEquivalent: "")
         helpItem.submenu = help
         NSApp.mainMenu = main
@@ -105,7 +105,7 @@ func snapshot(to path: String, state: String, appearance: String) {
         model.started = Date().addingTimeInterval(-74)
     case "problem":
         s.prefix = "missing"; s.altium = nil
-        model.problem = "Wine could not create the environment (see ~/Library/Logs/Altium on Mac/setup.log)"
+        model.problem = "Wine could not create the environment (see ~/Library/Logs/Lumen/setup.log)"
         model.failedStep = .environment
     case "running":
         s.running = true
@@ -151,27 +151,49 @@ func snapshot(to path: String, state: String, appearance: String) {
     try? png.write(to: URL(fileURLWithPath: path))
 }
 
-/// A plain icon (a circuit-chip symbol on a blue tile) for copies of the app that are
-/// built without a local Altium installation to take the real icon from.
-func neutralIcon(to path: String) {
+/// Lumen's icon: one soft, glowing dot on a violet tile (the macOS icon grid: an 824 px
+/// tile on a 1024 px canvas).
+func lumenIcon(to path: String) {
     let side = 1024
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let context = NSGraphicsContext(bitmapImageRep: rep) else { exit(1) }
+    func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
+    }
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
     let tile = NSRect(x: 100, y: 100, width: 824, height: 824)
-    let shape = NSBezierPath(roundedRect: tile, xRadius: 185, yRadius: 185)
-    NSGradient(starting: NSColor(srgbRed: 0.16, green: 0.42, blue: 0.78, alpha: 1),
-               ending: NSColor(srgbRed: 0.07, green: 0.20, blue: 0.45, alpha: 1))?.draw(in: shape, angle: -90)
-    let config = NSImage.SymbolConfiguration(pointSize: 420, weight: .regular)
-        .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
-    if let symbol = NSImage(systemSymbolName: "cpu", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-        let size = symbol.size
-        symbol.draw(in: NSRect(x: (CGFloat(side) - size.width) / 2, y: (CGFloat(side) - size.height) / 2,
-                               width: size.width, height: size.height))
-    }
+    let shape = NSBezierPath(roundedRect: tile, xRadius: 186, yRadius: 186)
+    // the tile and its drop shadow
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.30)
+    shadow.shadowBlurRadius = 28
+    shadow.shadowOffset = NSSize(width: 0, height: -12)
+    NSGraphicsContext.saveGraphicsState()
+    shadow.set()
+    rgb(0x22186B).setFill()
+    shape.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    NSGradient(colors: [rgb(0x6152E3), rgb(0x4234C4), rgb(0x22186B)])!.draw(in: shape, angle: -90)
+    // the glow, and a faint top highlight
+    NSGraphicsContext.saveGraphicsState()
+    shape.addClip()
+    let center = NSPoint(x: 512, y: 512)
+    NSGradient(colors: [rgb(0xFFFFFF, 0.55), rgb(0xBDB4FF, 0.20), rgb(0xBDB4FF, 0)],
+               atLocations: [0, 0.42, 1], colorSpace: .sRGB)!
+        .draw(fromCenter: center, radius: 0, toCenter: center, radius: 370, options: [])
+    NSGradient(starting: NSColor.white.withAlphaComponent(0.10), ending: NSColor.white.withAlphaComponent(0))!
+        .draw(in: NSRect(x: 100, y: 620, width: 824, height: 304), angle: -90)
+    NSGraphicsContext.restoreGraphicsState()
+    // the dot
+    let dot = NSBezierPath(ovalIn: NSRect(x: center.x - 148, y: center.y - 148, width: 296, height: 296))
+    NSGraphicsContext.saveGraphicsState()
+    dot.addClip()
+    NSGradient(colors: [.white, rgb(0xE4DFFF)])!.draw(in: dot.bounds, angle: -90)
+    NSGraphicsContext.restoreGraphicsState()
     NSGraphicsContext.restoreGraphicsState()
     guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
     try? png.write(to: URL(fileURLWithPath: path))
@@ -180,8 +202,8 @@ func neutralIcon(to path: String) {
 // MARK: - Entry
 
 let arguments = CommandLine.arguments
-if let index = arguments.firstIndex(of: "--neutral-icon"), index + 1 < arguments.count {
-    neutralIcon(to: arguments[index + 1])
+if let index = arguments.firstIndex(where: { $0 == "--icon" || $0 == "--neutral-icon" }), index + 1 < arguments.count {
+    lumenIcon(to: arguments[index + 1])
     exit(0)
 }
 if arguments.contains("--option-key-down") {

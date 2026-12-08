@@ -1183,3 +1183,21 @@ step, a tinted notice, and Settings / Activity / Help / About tiles along the bo
 - `AltiumSetup --snapshot out.png <state> [light|dark]` renders every state and sheet
   (states listed in `main.swift`); `live` uses the real engine status.
 
+## Name and icon: Lumen (8 Dec, app 1.0.8)
+
+The user asked for a proper name and logo "like Recall" — minimal, not tied to PCBs — and chose
+**Lumen** with its icon (one soft glowing white dot on a violet tile) from four minimal concepts
+(Ferry, Haven, Port, Lumen; PCB-themed ones — Copper, Via, Trace, Etch — were declined).
+
+- The app is `Lumen.app` (bundle id `local.lumen`, executable still `altium-launcher`); window,
+  menus, About and the disk image (`Lumen-<version>.dmg`, volume "Lumen") say Lumen. While
+  Altium runs, the menu bar still says "Altium Designer" (`WINEPRELOADERAPPNAME`).
+- Data `~/Library/Application Support/Lumen`, logs `~/Library/Logs/Lumen` (was "Altium on Mac";
+  no migration: the only install had just been removed for a fresh test).
+- The icon is drawn by `AltiumSetup --icon <png>` (CoreGraphics, 824 px tile on 1024) for every
+  build; Altium's icon is no longer taken from a local installation, so `extract_icon.py` and
+  `ico_to_png.py` are gone and `--neutral-icon` is accepted but does nothing.
+- The window's accent is the icon's violet (`Style.accent` 0.33/0.27/0.84).
+- Name collisions with other products called Lumen were not checked; fine for a private
+  project, worth a look before anything public.
+

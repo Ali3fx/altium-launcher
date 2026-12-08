@@ -1,11 +1,11 @@
-# Shared by the launcher and the set-up engine inside "Altium Designer.app".
+# Shared by the launcher and the set-up engine inside Lumen.app.
 # Expects RES = <app>/Contents/Resources. Everything the app changes lives in DATA.
 WINEROOT="${ALTIUM_WINE_ROOT:-$RES/wine}"
 WINE="$WINEROOT/bin/wine"; WINESERVER="$WINEROOT/bin/wineserver"
 LOADER="$WINEROOT/lib/wine/x86_64-unix/wine"       # Wine's loader; ntdll.so is beside it
-DATA="${ALTIUM_ON_MAC_HOME:-$HOME/Library/Application Support/Altium on Mac}"
+DATA="${ALTIUM_ON_MAC_HOME:-$HOME/Library/Application Support/Lumen}"
 export WINEPREFIX="$DATA/prefix"                   # the Windows environment (may be a link)
-LOGDIR="$HOME/Library/Logs/Altium on Mac"
+LOGDIR="$HOME/Library/Logs/Lumen"
 MARKER="$WINEPREFIX/.altium-on-mac"                # written once our settings are applied
 CONFIG_VERSION=1
 # How a running Altium shows up in the process list (Wine sets the Windows path as title).

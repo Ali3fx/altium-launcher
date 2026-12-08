@@ -1,10 +1,11 @@
-# Altium Designer on Mac
+# Lumen
 
-Runs **Altium Designer 26** on an Apple Silicon Mac without a Windows virtual machine.
+**Altium Designer on your Mac.** Lumen runs Altium Designer 26 on an Apple Silicon Mac without
+a Windows virtual machine.
 The approach follows [Recall](https://github.com/AsherJN/recall): a Wine built from the source
 CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2, with Direct3D 11 on Metal from
 [DXMT](https://github.com/3Shain/dxmt), plus a set of Wine fixes made for Altium. It ships as
-one self-contained Mac app with a set-up window that installs everything else.
+one self-contained Mac app, `Lumen.app`, with a set-up window that installs everything else.
 
 This project is not made, endorsed or supported by Altium. It contains no Altium software: you
 install Altium with your own account and licence through Altium's own installer.
@@ -29,18 +30,18 @@ notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
 
 ## Using it
 
-1. Build the app (below) or take a built `Altium-Designer-on-Mac-<version>.dmg`.
-2. Drag **Altium Designer** to Applications and open it. Unnotarised: the first time, approve it
+1. Build the app (below) or take a built `Lumen-<version>.dmg`.
+2. Drag **Lumen** to Applications and open it. Unnotarised: the first time, approve it
    in System Settings → Privacy & Security → Open Anyway.
 3. The set-up window installs Rosetta, creates the Windows environment and runs Altium's
    installer. altium.com only hands out `AltiumDesignerSetup….exe` after you sign in, so the
    window opens the download page and then picks the installer up from Downloads by itself.
-4. After that the app starts Altium directly. Hold **Option** while opening it to get the set-up
+4. After that Lumen starts Altium directly. Hold **Option** while opening it to get the set-up
    window back: Settings (update Altium, display scaling, SpaceMouse, maintenance), Activity
    (what the set-up steps printed, and the log folder), Help and About.
 
-Data lives in `~/Library/Application Support/Altium on Mac` (the Windows environment is
-`prefix/`), logs in `~/Library/Logs/Altium on Mac`.
+Data lives in `~/Library/Application Support/Lumen` (the Windows environment is `prefix/`),
+logs in `~/Library/Logs/Lumen`.
 
 ## Building
 
@@ -53,9 +54,8 @@ packaging/make_release.sh --install
 That builds Wine and its libraries from hash-checked sources with all patches applied, in
 `/Users/Shared/altium-on-mac-build` (a neutral path so no personal folder names end up in the
 binaries; about six minutes on an M5 Pro), the SpaceMouse pieces and probes, assembles
-`Altium Designer.app`, runs the self-test and installs the app. Options: `--dmg <file>` writes a
-disk image, `--neutral-icon` avoids Altium's icon (for a copy you share), `--rebuild` starts
-Wine from scratch.
+`Lumen.app`, runs the self-test and installs the app. Options: `--dmg <file>` writes a disk
+image, `--rebuild` starts Wine from scratch.
 
 **DXMT** is not downloaded by the scripts. The app needs a DXMT build with Direct2D interop
 (merged as DXMT PR 222, after release v0.80); the CI build of commit `0060b56d` was used. Put

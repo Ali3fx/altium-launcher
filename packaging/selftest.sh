@@ -5,7 +5,7 @@
 #
 #   selftest.sh [--windows] [<app>]
 #
-#   <app>       default /Users/Shared/altium-on-mac-build/app/Altium Designer.app
+#   <app>       default /Users/Shared/altium-on-mac-build/app/Lumen.app
 #   --windows   also run the checks that open windows on screen for a few seconds
 #               (floating-panel edge resize, Altium's installer starting if the
 #               installer is in ~/altium-wine/installer)
@@ -14,7 +14,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; proj="$(cd "$here/.." && pwd)"
 windows=0
 [ "${1:-}" = "--windows" ] && { windows=1; shift; }
-app="${1:-/Users/Shared/altium-on-mac-build/app/Altium Designer.app}"
+app="${1:-/Users/Shared/altium-on-mac-build/app/Lumen.app}"
 E="$app/Contents/Resources/support/engine.sh"
 [ -x "$E" ] || { echo "No app at $app" >&2; exit 2; }
 BUILDROOT=/Users/Shared/altium-on-mac-build
@@ -71,15 +71,15 @@ if [ "$windows" = 1 ]; then
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
   # installed; it only adds a throwaway data folder under C:\probes there.
-  real="$HOME/Library/Application Support/Altium on Mac/prefix"
+  real="$HOME/Library/Application Support/Lumen/prefix"
   loader="$(find "$real/drive_c/Program Files/Altium/" -maxdepth 3 -iname WebView2Loader.dll 2>/dev/null | head -1)"
   if [ -n "$loader" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
     mkdir -p "$real/drive_c/probes"; cp "$proj/probes/webview2_probe.exe" "$real/drive_c/probes/"
     wl="C:\\${loader#"$real/drive_c/"}"; wl="${wl//\//\\}"
     check "Edge WebView2: no GPU process crash (patch 27)" "process failures seen: 0" /bin/sh -c "
-      cd '$real/drive_c/probes' && ALTIUM_ON_MAC_HOME='$HOME/Library/Application Support/Altium on Mac' '$E' run 'C:\\probes\\webview2_probe.exe' '$wl' 'C:\\probes\\selftest-wv2' '' 25 stay"
-    [ -d "$real/drive_c/probes/selftest-wv2" ] && /bin/rm -rf "$HOME/Library/Application Support/Altium on Mac/prefix/drive_c/probes/selftest-wv2"
-    ALTIUM_ON_MAC_HOME="$HOME/Library/Application Support/Altium on Mac" "$E" stop >/dev/null 2>&1
+      cd '$real/drive_c/probes' && ALTIUM_ON_MAC_HOME='$HOME/Library/Application Support/Lumen' '$E' run 'C:\\probes\\webview2_probe.exe' '$wl' 'C:\\probes\\selftest-wv2' '' 25 stay"
+    [ -d "$real/drive_c/probes/selftest-wv2" ] && /bin/rm -rf "$HOME/Library/Application Support/Lumen/prefix/drive_c/probes/selftest-wv2"
+    ALTIUM_ON_MAC_HOME="$HOME/Library/Application Support/Lumen" "$E" stop >/dev/null 2>&1
   fi
   setup="$(ls "$HOME"/altium-wine/installer/AltiumDesignerSetup*.exe 2>/dev/null | head -1)"
   if [ -n "$setup" ]; then

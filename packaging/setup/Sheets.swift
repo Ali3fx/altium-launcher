@@ -126,9 +126,9 @@ struct HelpSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     item("How do I get back to this window?",
-                         "Hold the Option key while you open Altium Designer from Applications or the Dock.")
+                         "Hold the Option key while you open Lumen from Applications or the Dock.")
                     item("Where are my projects?",
-                         "Altium sees a Windows C: drive inside the app’s data folder. Projects saved to Public Documents are in Altium on Mac › prefix › drive_c › users › Public › Documents.") {
+                         "Altium sees a Windows C: drive inside the app’s data folder. Projects saved to Public Documents are in Lumen › prefix › drive_c › users › Public › Documents.") {
                         Button("Show Public Documents") { model.reveal(model.documentsPath) }.disabled(model.documentsPath.isEmpty)
                     }
                     item("How do I update Altium?",
@@ -138,7 +138,7 @@ struct HelpSheet: View {
                     item("Something looks wrong or Altium closes.",
                          "Each start writes a log file. Open the log folder from Activity and include the newest altium-….log when you report it.")
                     item("How do I remove everything?",
-                         "Quit Altium, move Altium Designer from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
+                         "Quit Altium, move Lumen from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
                         HStack {
                             Button("Show Data Folder") { model.reveal(model.status.data) }.disabled(model.status.data.isEmpty)
                             Button("Show Log Folder") { model.reveal(model.status.logs) }.disabled(model.status.logs.isEmpty)
@@ -171,10 +171,10 @@ struct AboutSheet: View {
             VStack(spacing: 16) {
                 AppIcon(size: 84)
                 VStack(spacing: 4) {
-                    Text("Altium Designer on Mac").font(Style.font(18, .bold))
+                    Text("Lumen").font(Style.font(20, .bold))
                     Text("Version \(model.appVersion)").font(Style.font(12)).foregroundStyle(.secondary)
                 }
-                Text("Runs Altium Designer on Apple Silicon through Wine (built from CodeWeavers’ CrossOver 26.3 source) under Rosetta 2, with Direct3D on Metal from DXMT.")
+                Text("Lumen runs Altium Designer on Apple Silicon through Wine (built from CodeWeavers’ CrossOver 26.3 source) under Rosetta 2, with Direct3D on Metal from DXMT.")
                     .font(Style.font(13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Notice(text: "This project is not made, endorsed or supported by Altium. It contains no Altium software: Altium Designer is installed with your own account and licence through Altium’s installer.",

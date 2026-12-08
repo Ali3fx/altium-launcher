@@ -1,34 +1,33 @@
 #!/bin/bash
-# Builds the self-contained "Altium Designer.app": launcher, set-up window, our Wine
+# Builds the self-contained Lumen.app: launcher, set-up window, our Wine
 # (the relocatable release build), DXMT, the libraries Wine needs, the SpaceMouse
 # pieces and the licence texts. It does not contain Altium: the app's set-up window
 # runs Altium's own installer on first start.
 #
-#   make_app.sh [--wine <dist>] [--dxmt <dir>] [--neutral-icon] [--install] [--dmg <file>]
+#   make_app.sh [--wine <dist>] [--dxmt <dir>] [--install] [--dmg <file>]
 #
 #   --wine          release Wine (default /Users/Shared/altium-on-mac-build/dist, made by
 #                   RELOCATABLE=1 build/build_wine.sh; see make_release.sh)
 #   --dxmt          unpacked DXMT build (default: the pinned CI build in ~/altium-wine/downloads)
-#   --neutral-icon  do not use Altium's icon from a local installation (for a copy you share)
-#   --install       replace /Applications/Altium Designer.app
+#   --install       replace /Applications/Lumen.app
 #   --dmg           also write a disk image with the app
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; proj="$(cd "$here/.." && pwd)"
 BUILDROOT=/Users/Shared/altium-on-mac-build
 dist="$BUILDROOT/dist"
 dxmt="$HOME/altium-wine/downloads/dxmt-0060b56d/0060b56d03e841f345dd6c261342b43a8cf8ad4a"
-neutral=0; install=0; dmg=""
+install=0; dmg=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --wine) dist="$2"; shift 2 ;;
     --dxmt) dxmt="$2"; shift 2 ;;
-    --neutral-icon) neutral=1; shift ;;
+    --neutral-icon) shift ;;   # accepted for old command lines: Lumen always has its own icon
     --install) install=1; shift ;;
     --dmg) dmg="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
-APP_VERSION=1.0.7
+APP_VERSION=1.0.8
 # The Windows environment is refreshed by Wine whenever this file's time changes.
 # Keep it fixed while Wine's own files (not ours) stay the same; change it to force
 # a refresh of existing environments after a Wine upgrade.
@@ -40,7 +39,7 @@ WINE_INF_TIME=1796650206
 # Built outside the project folder, at a short path: Wine cannot load its own files
 # from a folder whose path is longer than about 200 characters, so an app assembled
 # deep inside a project folder could not be tried out where it was built.
-out="$BUILDROOT/app"; app="$out/Altium Designer.app"
+out="$BUILDROOT/app"; app="$out/Lumen.app"
 mkdir -p "$out"
 [ -d "$app" ] && /bin/rm -rf "${app:?}"
 [ -d "$out/AppIcon.iconset" ] && /bin/rm -rf "${out:?}/AppIcon.iconset"
@@ -79,24 +78,8 @@ if grep -r -l -a -F "$HOME" "$C" >/dev/null 2>&1; then
 fi
 
 # --- icon ---------------------------------------------------------------------------
-# Altium's own icon when Altium is installed here (personal copy), else a neutral one.
-x2=""
-if [ "$neutral" = 0 ]; then
-  for p in "$HOME/Library/Application Support/Altium on Mac/prefix" "$HOME/altium-wine/prefixes/clean"; do
-    x2="$(find "$p/drive_c/Program Files/Altium/" -maxdepth 2 -iname X2.exe 2>/dev/null | sort | tail -1 || true)"
-    if [ -n "$x2" ]; then break; fi
-  done
-fi
-if [ -n "$x2" ]; then
-  python3 -I "$here/extract_icon.py" "$x2" "$out/altium.ico" >/dev/null
-  python3 -I "$here/ico_to_png.py" "$out/altium.ico" "$out/altium.png" >/dev/null
-  sips -z 832 832 "$out/altium.png" --out "$out/icon-832.png" >/dev/null
-  sips --padToHeightWidth 1024 1024 "$out/icon-832.png" --out "$out/icon-1024.png" >/dev/null
-  icon_note="Altium's icon (from the local installation)"
-else
-  "$C/MacOS/AltiumSetup" --neutral-icon "$out/icon-1024.png"
-  icon_note="neutral icon"
-fi
+# Lumen's own icon, drawn by the set-up window's code (never Altium's: Lumen is not Altium's).
+"$C/MacOS/AltiumSetup" --icon "$out/icon-1024.png"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$out/icon-1024.png" --out "$out/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) "$out/icon-1024.png" --out "$out/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
@@ -125,9 +108,9 @@ cat > "$C/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Altium Designer</string>
-    <key>CFBundleDisplayName</key><string>Altium Designer</string>
-    <key>CFBundleIdentifier</key><string>local.altium-wine.launcher</string>
+    <key>CFBundleName</key><string>Lumen</string>
+    <key>CFBundleDisplayName</key><string>Lumen</string>
+    <key>CFBundleIdentifier</key><string>local.lumen</string>
     <key>CFBundleExecutable</key><string>altium-launcher</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -137,7 +120,7 @@ cat > "$C/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-    <key>NSHumanReadableCopyright</key><string>Unofficial launcher, not made or supported by Altium. Altium Designer is installed separately with your own Altium account and runs here on Wine (LGPL); see Contents/Resources/licenses.</string>
+    <key>NSHumanReadableCopyright</key><string>Lumen: an unofficial launcher for Altium Designer, not made or supported by Altium. Altium Designer is installed separately with your own Altium account and runs here on Wine (LGPL); see Contents/Resources/licenses.</string>
 </dict>
 </plist>
 PLIST
@@ -148,7 +131,7 @@ for f in AltiumSetup spacemouse-bridge wine; do
   if [ -f "$C/MacOS/$f" ]; then codesign --force --sign - "$C/MacOS/$f" 2>/dev/null || true; fi
 done
 codesign --force --sign - "$app" 2>/dev/null || echo "note: ad-hoc signing of the bundle failed (the app still runs locally)"
-echo "built: $app  ($(du -sh "$app" | cut -f1), $icon_note)"
+echo "built: $app  ($(du -sh "$app" | cut -f1))"
 
 if [ -n "$dmg" ]; then
   stage="$out/dmg"
@@ -158,14 +141,14 @@ if [ -n "$dmg" ]; then
   ln -s /Applications "$stage/Applications"
   cp "$here/README-dmg.txt" "$stage/Read Me.txt"
   [ -f "$dmg" ] && /bin/rm -f "${dmg:?}"
-  hdiutil create -quiet -volname "Altium Designer on Mac" -srcfolder "$stage" -format ULFO "$dmg"
+  hdiutil create -quiet -volname "Lumen" -srcfolder "$stage" -format ULFO "$dmg"
   /bin/rm -rf "${stage:?}"
   echo "disk image: $dmg  ($(du -sh "$dmg" | cut -f1))"
 fi
 
 if [ "$install" = 1 ]; then
-  dest="/Applications/Altium Designer.app"
-  [ -w /Applications ] || dest="$HOME/Applications/Altium Designer.app"
+  dest="/Applications/Lumen.app"
+  [ -w /Applications ] || dest="$HOME/Applications/Lumen.app"
   mkdir -p "$(dirname "$dest")"
   [ -d "$dest" ] && /bin/rm -rf "${dest:?}"
   cp -Rc "$app" "$dest" 2>/dev/null || cp -R "$app" "$dest"
