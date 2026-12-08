@@ -33,9 +33,11 @@ notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
 2. Drag **Altium Designer** to Applications and open it. Unnotarised: the first time, approve it
    in System Settings → Privacy & Security → Open Anyway.
 3. The set-up window installs Rosetta, creates the Windows environment and runs Altium's
-   installer (`AltiumDesignerSetup….exe`, downloaded from altium.com with your account).
+   installer. altium.com only hands out `AltiumDesignerSetup….exe` after you sign in, so the
+   window opens the download page and then picks the installer up from Downloads by itself.
 4. After that the app starts Altium directly. Hold **Option** while opening it to get the set-up
-   window back (update Altium, display scaling, SpaceMouse, logs).
+   window back: Settings (update Altium, display scaling, SpaceMouse, maintenance), Activity
+   (what the set-up steps printed, and the log folder), Help and About.
 
 Data lives in `~/Library/Application Support/Altium on Mac` (the Windows environment is
 `prefix/`), logs in `~/Library/Logs/Altium on Mac`.

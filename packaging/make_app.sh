@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
-APP_VERSION=1.0.6
+APP_VERSION=1.0.7
 # The Windows environment is refreshed by Wine whenever this file's time changes.
 # Keep it fixed while Wine's own files (not ours) stay the same; change it to force
 # a refresh of existing environments after a Wine upgrade.
@@ -49,7 +49,7 @@ C="$app/Contents"
 
 # --- programs -----------------------------------------------------------------------
 export SDKROOT="${SDKROOT:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
-/usr/bin/swiftc -O -target arm64-apple-macos13.0 -o "$C/MacOS/AltiumSetup" "$here/setup/main.swift" 2>&1 |
+/usr/bin/swiftc -O -target arm64-apple-macos13.0 -o "$C/MacOS/AltiumSetup" "$here"/setup/*.swift 2>&1 |
   { grep -E "error" || true; }
 [ -x "$C/MacOS/AltiumSetup" ] || { echo "The set-up window did not compile" >&2; exit 1; }
 cp "$here/launcher.sh" "$C/MacOS/altium-launcher"; chmod 755 "$C/MacOS/altium-launcher"

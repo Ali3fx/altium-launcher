@@ -1155,3 +1155,31 @@ Wine's own `makeFocused`; when one is handled late it re-activates the window Wi
 before (seen as a brief TDocumentForm/TClientBarControl flip inside one `SetWindowPos`). Harmless
 here, but a candidate if activation ever flips unexpectedly.
 
+## Set-up window redesign (8 Dec, app 1.0.7) — `packaging/setup/`
+
+The user asked for a launcher that looks as professional as Recall's. Recall's SwiftUI launcher
+(Apache 2.0, github.com/AsherJN/recall `app/Sources/LauncherStyle.swift`, `SetupView.swift`) was
+studied for structure only; nothing of its branding or assets is used. Same pattern, own look:
+one centred 440 pt column in a fixed 560 × 740 window with a transparent title bar, the app icon
+on a soft blue glow, a bold title and one-line subtitle per state, a card (the three steps with
+done/current/running/failed marks, or a summary once ready), one capsule button for the next
+step, a tinted notice, and Settings / Activity / Help / About tiles along the bottom.
+
+- Files: `Model.swift` (engine bridge, states), `Style.swift` (colours, cards, buttons),
+  `MainView.swift` (screens), `Sheets.swift`, `main.swift` (window, menu, snapshots).
+  `make_app.sh` compiles `setup/*.swift`.
+- States: set-up step, step running (elapsed time and the engine's latest line), problem (Try
+  Again / Show Activity), ready, Altium running (Show Altium Designer activates the other
+  process of the same bundle).
+- Installer: altium.com's Download button goes to `auth.altium.com`, so the app cannot fetch
+  the installer. The window opens the downloads page and watches Downloads and the Desktop
+  for a finished `AltiumDesignerSetup….exe` (> 1 MB, newest), then offers Install directly.
+- Gotchas: the Command Line Tools have no SwiftUI macro plugins, and this SDK implements
+  `@State` as a macro, so the window uses no `@State` (an NSAlert for confirmation, a button
+  style for the tiles). `NSApp.applicationIconImage` can carry a "not allowed" badge for an
+  unsigned bundle; the icon is read from `AppIcon.icns`. `NSHostingController` resizes the
+  window to SwiftUI's fitting size, which counts the title-bar inset: `sizingOptions = []` plus
+  `setContentSize` keeps 560 × 740.
+- `AltiumSetup --snapshot out.png <state> [light|dark]` renders every state and sheet
+  (states listed in `main.swift`); `live` uses the real engine status.
+
