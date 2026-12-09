@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by the launcher and the set-up engine inside Altium Launcher.app.
 # Expects RES = <app>/Contents/Resources. Everything the app changes lives in DATA.
 WINEROOT="${ALTIUM_WINE_ROOT:-$RES/wine}"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the other scripts. Points everything at the Wine we built.
 WORK="${ALTIUM_WINE_WORK:-$HOME/altium-wine}"
 export WINE="$WORK/dist/bin/wine" WINESERVER="$WORK/dist/bin/wineserver"
