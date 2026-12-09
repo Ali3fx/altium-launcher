@@ -1,5 +1,5 @@
 #!/bin/bash
-# The set-up steps behind Lumen.app. The set-up window runs these; they
+# The set-up steps behind Altium Launcher.app. The set-up window runs these; they
 # work from a terminal too:
 #   engine.sh status                      what is in place (name=value lines)
 #   engine.sh rosetta                     install Apple's Rosetta (accepts its licence)
@@ -32,9 +32,9 @@ main_screen_scale() {   # 2 on a Retina main screen, else 1
 # Imports registry text ($1) into the environment.
 reg_import() {
   local tmp="$WINEPREFIX/drive_c/windows/temp"; /bin/mkdir -p "$tmp"
-  printf '%s\n' "$1" > "$tmp/altium-on-mac.reg"
-  "$WINE" regedit /S 'C:\windows\temp\altium-on-mac.reg'; local rc=$?
-  /bin/rm -f "$tmp/altium-on-mac.reg"; return $rc
+  printf '%s\n' "$1" > "$tmp/altium-launcher.reg"
+  "$WINE" regedit /S 'C:\windows\temp\altium-launcher.reg'; local rc=$?
+  /bin/rm -f "$tmp/altium-launcher.reg"; return $rc
 }
 
 display_settings() {   # scale 1|2
@@ -142,20 +142,23 @@ do_install() {
   [ -n "$x2" ] || die "The installer closed, but Altium Designer was not installed (log: $log)"
   altium_settings || echo "warning: could not apply Altium's own settings; use Re-apply Settings"
   echo "Altium Designer is installed: $(win_path "$x2")"
-  do_app || echo "warning: could not make the Altium Designer app; Lumen tries again"
+  do_app || echo "warning: could not make the Altium Designer app; Altium Launcher tries again"
 }
 
 # The "Altium Designer" app: a small bundle whose main program is a copy of Wine's loader,
 # so the running Altium is that app to macOS (its name and icon in the Dock and menu bar),
-# not Lumen. Its script finds Lumen and runs Lumen's launcher, which starts Altium with
-# Lumen's Wine and data. Rebuilt when Lumen's Wine changes (launcher checks) or is missing.
-LUMEN_APP="$(cd "$RES/../.." && pwd)"
+# not Altium Launcher. Its script finds Altium Launcher and runs Altium Launcher's launcher, which starts Altium with
+# Altium Launcher's Wine and data. Rebuilt when Altium Launcher's Wine changes (launcher checks) or is missing.
+LAUNCHER_APP="$(cd "$RES/../.." && pwd)"
 altium_app_state() {   # none | current | stale | foreign
   [ -d "$ALTIUM_APP" ] || { echo none; return; }
-  [ "$(/usr/bin/defaults read "$ALTIUM_APP/Contents/Info" CFBundleIdentifier 2>/dev/null)" = "$ALTIUM_APP_ID" ] ||
-    { echo foreign; return; }
+  case "$(/usr/bin/defaults read "$ALTIUM_APP/Contents/Info" CFBundleIdentifier 2>/dev/null)" in
+    "$ALTIUM_APP_ID") ;;
+    "$ALTIUM_APP_ID_OLD") echo stale; return ;;   # made by a Lumen development build
+    *) echo foreign; return ;;
+  esac
   if altium_app_matches "$ALTIUM_APP" &&
-     [ "$(/bin/cat "$ALTIUM_APP/Contents/Resources/lumen-app" 2>/dev/null)" = "$LUMEN_APP" ]; then echo current
+     [ "$(/bin/cat "$ALTIUM_APP/Contents/Resources/launcher-app" 2>/dev/null)" = "$LAUNCHER_APP" ]; then echo current
   else echo stale; fi
 }
 
@@ -163,30 +166,30 @@ do_app() {
   local state tmp app x2 version
   state="$(altium_app_state)"
   [ "$state" != foreign ] || die "Another app is already called Altium Designer: $ALTIUM_APP"
-  [ -x "$LOADER" ] || die "Wine is missing from Lumen: $LOADER"
+  [ -x "$LOADER" ] || die "Wine is missing from Altium Launcher: $LOADER"
   /bin/mkdir -p "$(dirname "$ALTIUM_APP")" || die "Cannot write to $(dirname "$ALTIUM_APP")"
   tmp="$(/usr/bin/mktemp -d "$(dirname "$ALTIUM_APP")/.altium-app.XXXXXX")" || die "Cannot write to $(dirname "$ALTIUM_APP")"
   app="$tmp/Altium Designer.app"
   /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   /bin/cp "$LOADER" "$app/Contents/MacOS/wine"
-  printf '%s\n' "$LUMEN_APP" > "$app/Contents/Resources/lumen-app"
-  loader_sum > "$app/Contents/Resources/lumen-loader"
+  printf '%s\n' "$LAUNCHER_APP" > "$app/Contents/Resources/launcher-app"
+  loader_sum > "$app/Contents/Resources/launcher-loader"
   /bin/cat > "$app/Contents/MacOS/altium" <<'SCRIPT'
 #!/bin/bash
-# Altium Designer, started through Lumen. Lumen made this app and remakes it when needed.
+# Altium Designer, started through Altium Launcher. Altium Launcher made this app and remakes it when needed.
 HERE="$(cd "$(dirname "$0")" && pwd)"; APP="$(cd "$HERE/../.." && pwd)"
 start() { [ -n "$1" ] && [ -f "$1/Contents/Resources/support/launcher.sh" ] &&
-  exec /usr/bin/env LUMEN_ALTIUM_APP="$APP" /bin/bash "$1/Contents/Resources/support/launcher.sh"; }
-start "$(/bin/cat "$APP/Contents/Resources/lumen-app" 2>/dev/null)"
-start /Applications/Lumen.app
-start "$HOME/Applications/Lumen.app"
-start "$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "local.lumen"' 2>/dev/null | /usr/bin/head -1)"
-/usr/bin/osascript -e 'display alert "Lumen is needed" message "Altium Designer runs through Lumen. Put Lumen back in the Applications folder, or install it again." as critical' >/dev/null 2>&1
+  exec /usr/bin/env ALTIUM_APP_BUNDLE="$APP" /bin/bash "$1/Contents/Resources/support/launcher.sh"; }
+start "$(/bin/cat "$APP/Contents/Resources/launcher-app" 2>/dev/null)"
+start "/Applications/Altium Launcher.app"
+start "$HOME/Applications/Altium Launcher.app"
+start "$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "io.github.ali3fx.altium-launcher"' 2>/dev/null | /usr/bin/head -1)"
+/usr/bin/osascript -e 'display alert "Altium Launcher is needed" message "Altium Designer runs through Altium Launcher. Put Altium Launcher back in the Applications folder, or install it again." as critical' >/dev/null 2>&1
 exit 1
 SCRIPT
   /bin/chmod 755 "$app/Contents/MacOS/altium" "$app/Contents/MacOS/wine"
   x2="$(find_x2)"
-  if [ -z "$x2" ] || ! "$LUMEN_APP/Contents/MacOS/AltiumSetup" --windows-icon "$x2" "$app/Contents/Resources/AppIcon.icns" 2>/dev/null; then
+  if [ -z "$x2" ] || ! "$LAUNCHER_APP/Contents/MacOS/AltiumLauncher" --windows-icon "$x2" "$app/Contents/Resources/AppIcon.icns" 2>/dev/null; then
     /bin/cp "$RES/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
   fi
   version="$( [ -n "$x2" ] && altium_version "$x2")"
@@ -206,7 +209,7 @@ SCRIPT
     <key>NSHighResolutionCapable</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-    <key>NSHumanReadableCopyright</key><string>Started by Lumen. Altium Designer is Altium's software, installed with your own account; Lumen is not made or supported by Altium.</string>
+    <key>NSHumanReadableCopyright</key><string>Started by Altium Launcher. Altium Designer is Altium's software, installed with your own account; Altium Launcher is not made or supported by Altium.</string>
 </dict>
 </plist>
 PLIST

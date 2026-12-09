@@ -1,4 +1,4 @@
-// AltiumSetup: the set-up window of Lumen.app, which runs Altium Designer on the Mac.
+// AltiumLauncher: the set-up window of Altium Launcher.app, which runs Altium Designer on the Mac.
 //
 // The app's launcher script turns into this program when something is missing
 // (Rosetta, the Windows environment, Altium itself) or when Option is held while
@@ -7,10 +7,10 @@
 // Sheets.swift draw the window, Style.swift holds the shared look.
 //
 // Other ways to run it:
-//   AltiumSetup --option-key-down          exit status 0 if Option is held (no window)
-//   AltiumSetup --icon out.png             draw Lumen's app icon (1024 px) for the build
-//   AltiumSetup --windows-icon X2.exe out.icns   a Windows program's icon as .icns (WindowsIcon.swift)
-//   AltiumSetup --snapshot out.png [state] [light|dark]
+//   AltiumLauncher --option-key-down          exit status 0 if Option is held (no window)
+//   AltiumLauncher --icon out.png             draw Altium Launcher's app icon (1024 px) for the build
+//   AltiumLauncher --windows-icon X2.exe out.icns   a Windows program's icon as .icns (WindowsIcon.swift)
+//   AltiumLauncher --snapshot out.png [state] [light|dark]
 //       draw the window into a picture and quit (for checking the layout). States:
 //       fresh environment noaltium found installing problem ready running live,
 //       and the sheets settings activity help about
@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hosting = NSHostingController(rootView: MainView(model: model))
         hosting.sizingOptions = []   // the window keeps the size set below
         window = NSWindow(contentViewController: hosting)
-        window.title = "Lumen"
+        window.title = "Altium Launcher"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -43,11 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Lumen", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About Altium Launcher", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Lumen", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Altium Launcher", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
@@ -61,15 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowItem.submenu = windowMenu
         let helpItem = NSMenuItem(); main.addItem(helpItem)
         let help = NSMenu(title: "Help")
-        help.addItem(withTitle: "Lumen Help", action: #selector(showHelp), keyEquivalent: "?")
+        help.addItem(withTitle: "Altium Launcher Help", action: #selector(showHelp), keyEquivalent: "?")
         help.addItem(withTitle: "Activity", action: #selector(showActivity), keyEquivalent: "")
+        help.addItem(.separator())
+        help.addItem(withTitle: "Project on GitHub", action: #selector(openProjectPage), keyEquivalent: "")
         helpItem.submenu = help
         NSApp.mainMenu = main
+        Updates.checkInBackground(current: model.appVersion)
     }
 
     @objc func showAbout() { model.sheet = .about }
+    @objc func checkForUpdates() { Updates.checkNow(current: model.appVersion) }
     @objc func showSettings() { model.sheet = .settings }
     @objc func showHelp() { model.sheet = .help }
+    @objc func openProjectPage() { NSWorkspace.shared.open(Updates.projectPage) }
     @objc func showActivity() { model.sheet = .activity }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -107,7 +113,7 @@ func snapshot(to path: String, state: String, appearance: String) {
         model.started = Date().addingTimeInterval(-74)
     case "problem":
         s.prefix = "missing"; s.altium = nil
-        model.problem = "Wine could not create the environment (see ~/Library/Logs/Lumen/setup.log)"
+        model.problem = "Wine could not create the environment (see ~/Library/Logs/Altium Launcher/setup.log)"
         model.failedStep = .environment
     case "running":
         s.running = true
@@ -153,50 +159,61 @@ func snapshot(to path: String, state: String, appearance: String) {
     try? png.write(to: URL(fileURLWithPath: path))
 }
 
-/// Lumen's icon: one soft, glowing dot on a violet tile (the macOS icon grid: an 824 px
-/// tile on a 1024 px canvas).
-func lumenIcon(to path: String) {
+/// Altium Launcher's icon: three stacked plates on a teal tile, a nod to a board's layer
+/// stack. The macOS icon grid: an 824 px continuous-corner tile on a 1024 px canvas.
+func launcherIcon(to path: String) {
     let side = 1024
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let context = NSGraphicsContext(bitmapImageRep: rep) else { exit(1) }
-    func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+    let c = context.cgContext
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+        CGColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
                 blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
     }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = context
-    let tile = NSRect(x: 100, y: 100, width: 824, height: 824)
-    let shape = NSBezierPath(roundedRect: tile, xRadius: 186, yRadius: 186)
-    // the tile and its drop shadow
-    let shadow = NSShadow()
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.30)
-    shadow.shadowBlurRadius = 28
-    shadow.shadowOffset = NSSize(width: 0, height: -12)
-    NSGraphicsContext.saveGraphicsState()
-    shadow.set()
-    rgb(0x22186B).setFill()
-    shape.fill()
-    NSGraphicsContext.restoreGraphicsState()
-    NSGradient(colors: [rgb(0x6152E3), rgb(0x4234C4), rgb(0x22186B)])!.draw(in: shape, angle: -90)
-    // the glow, and a faint top highlight
-    NSGraphicsContext.saveGraphicsState()
-    shape.addClip()
-    let center = NSPoint(x: 512, y: 512)
-    NSGradient(colors: [rgb(0xFFFFFF, 0.55), rgb(0xBDB4FF, 0.20), rgb(0xBDB4FF, 0)],
-               atLocations: [0, 0.42, 1], colorSpace: .sRGB)!
-        .draw(fromCenter: center, radius: 0, toCenter: center, radius: 370, options: [])
-    NSGradient(starting: NSColor.white.withAlphaComponent(0.10), ending: NSColor.white.withAlphaComponent(0))!
-        .draw(in: NSRect(x: 100, y: 620, width: 824, height: 304), angle: -90)
-    NSGraphicsContext.restoreGraphicsState()
-    // the dot
-    let dot = NSBezierPath(ovalIn: NSRect(x: center.x - 148, y: center.y - 148, width: 296, height: 296))
-    NSGraphicsContext.saveGraphicsState()
-    dot.addClip()
-    NSGradient(colors: [.white, rgb(0xE4DFFF)])!.draw(in: dot.bounds, angle: -90)
-    NSGraphicsContext.restoreGraphicsState()
-    NSGraphicsContext.restoreGraphicsState()
+    func gradient(_ colors: [CGColor]) -> CGGradient { CGGradient(colorsSpace: space, colors: colors as CFArray, locations: nil)! }
+    // the tile: a superellipse (n = 5), close to Apple's continuous corners
+    let tile = CGMutablePath()
+    for i in 0...720 {
+        let t = CGFloat(i) / 720 * 2 * .pi, n: CGFloat = 5
+        let x = 512 + 412 * (cos(t) < 0 ? -1 : 1) * pow(abs(cos(t)), 2 / n)
+        let y = 512 + 412 * (sin(t) < 0 ? -1 : 1) * pow(abs(sin(t)), 2 / n)
+        i == 0 ? tile.move(to: CGPoint(x: x, y: y)) : tile.addLine(to: CGPoint(x: x, y: y))
+    }
+    tile.closeSubpath()
+    c.saveGState()
+    c.setShadow(offset: CGSize(width: 0, height: -14), blur: 34, color: rgb(0x000000, 0.32))
+    c.addPath(tile); c.setFillColor(rgb(0x075E78)); c.fillPath()
+    c.restoreGState()
+    c.saveGState(); c.addPath(tile); c.clip()
+    c.drawLinearGradient(gradient([rgb(0x16C7B4), rgb(0x075E78)]), start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
+    let glow = CGPoint(x: 512, y: 860)
+    c.drawRadialGradient(gradient([rgb(0x9CFFF0, 0.55), rgb(0x9CFFF0, 0)]), startCenter: glow, startRadius: 0,
+                         endCenter: glow, endRadius: 520, options: [])
+    c.restoreGState()
+    // the plates: rounded rhombi, back to front, each more opaque
+    func plate(_ cy: CGFloat) -> CGPath {
+        let w: CGFloat = 300, h: CGFloat = 170
+        let corners = [CGPoint(x: 512, y: cy + h), CGPoint(x: 512 + w, y: cy), CGPoint(x: 512, y: cy - h), CGPoint(x: 512 - w, y: cy)]
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: (corners[3].x + corners[0].x) / 2, y: (corners[3].y + corners[0].y) / 2))
+        for i in 0..<4 { p.addArc(tangent1End: corners[i], tangent2End: corners[(i + 1) % 4], radius: 46) }
+        p.closeSubpath()
+        return p
+    }
+    let plates: [(CGFloat, CGFloat, UInt32, UInt32)] = [(340, 0.45, 0xBFF7EF, 0x8FE3DA), (460, 0.72, 0xE4FFFB, 0xB5F0E8),
+                                                        (580, 1, 0xFFFFFF, 0xDDF8F4)]
+    for (cy, alpha, top, bottom) in plates {
+        c.saveGState()
+        c.setShadow(offset: CGSize(width: 0, height: -18), blur: 36, color: rgb(0x02303D, 0.45))
+        c.addPath(plate(cy)); c.setFillColor(rgb(top, alpha)); c.fillPath()
+        c.restoreGState()
+        c.saveGState(); c.addPath(plate(cy)); c.clip(); c.setAlpha(alpha)
+        c.drawLinearGradient(gradient([rgb(top), rgb(bottom)]), start: CGPoint(x: 512, y: cy + 170), end: CGPoint(x: 512, y: cy - 170), options: [])
+        c.restoreGState()
+    }
     guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
     try? png.write(to: URL(fileURLWithPath: path))
 }
@@ -205,7 +222,7 @@ func lumenIcon(to path: String) {
 
 let arguments = CommandLine.arguments
 if let index = arguments.firstIndex(where: { $0 == "--icon" || $0 == "--neutral-icon" }), index + 1 < arguments.count {
-    lumenIcon(to: arguments[index + 1])
+    launcherIcon(to: arguments[index + 1])
     exit(0)
 }
 if let index = arguments.firstIndex(of: "--windows-icon"), index + 2 < arguments.count {

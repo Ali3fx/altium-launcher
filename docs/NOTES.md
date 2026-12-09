@@ -1230,3 +1230,32 @@ Recall's arrangement: a launcher for settings and updates, and Altium as its own
 - Self-test: "separate Altium Designer app" (throwaway apps folder). `LUMEN_LOGS` overrides
   the log folder (the self-test uses its own).
 
+
+## Altium Launcher 1.0.0: name, icon, open-source set-up (9 Dec)
+
+- **Name:** the app is now **Altium Launcher** (Lumen was dropped). Bundle ids
+  `io.github.ali3fx.altium-launcher` and `…altium-launcher.altium` for the Altium Designer app;
+  data in `~/Library/Application Support/Altium Launcher`, logs in `~/Library/Logs/Altium Launcher`.
+  The set-up window's main program is `AltiumLauncher`. Environment overrides:
+  `ALTIUM_LAUNCHER_HOME`, `ALTIUM_LAUNCHER_LOGS`, `ALTIUM_LAUNCHER_APPS_DIR`; the Altium Designer
+  app passes itself as `ALTIUM_APP_BUNDLE`.
+- **Upgrade from Lumen builds:** `common.sh` moves `…/Application Support/Lumen` and
+  `~/Library/Logs/Lumen` to the new names once, only while no `wineserver` runs. An Altium
+  Designer app with the old id `local.lumen.altium` counts as `stale`, so it is remade.
+  `make_app.sh --install` moves an old `Lumen.app` (id `local.lumen`) to the Trash.
+- **Icon:** three stacked plates on teal (a nod to a board's layer stack), drawn by
+  `AltiumLauncher --icon` on a superellipse tile. The old icon looked flat once macOS 26+ added
+  its glass edge. The window's accent follows the icon (teal `#0B7285`, white text ≈ 5.5:1).
+- **Build folder** is now `/Users/Shared/altium-launcher-build` (Wine's neutral prefix
+  `/opt/altium-launcher`); `make_release.sh --rebuild` now also removes `src`, so patches always
+  apply to pristine sources.
+- **Releases:** `packaging/publish_release.sh` (version from `APP_VERSION`, notes from
+  `CHANGELOG.md`, draft release with the disk image, the third-party sources tarball for the LGPL,
+  and SHA-256 sums). The **Release build** workflow does the same on a macOS runner, by hand only.
+  **Checks** runs `bash -n` and ShellCheck (errors) and applies all patches to a fresh CrossOver
+  source on every push and pull request.
+- **DXMT** is kept as an asset of the `deps` release (`packaging/fetch_dxmt.sh`, hash-checked),
+  because DXMT's CI artifacts expire.
+- **Update checks:** `Updates.swift` reads `releases/latest` from the GitHub API once a day and
+  from the app menu; it answers nothing while the repository is private (404).
+- **Licence:** LGPL 2.1 or later for the whole project, like Wine.

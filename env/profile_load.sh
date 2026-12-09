@@ -12,7 +12,7 @@ probe() { WINEDEBUG=-all "$WINE" "C:\\probes\\$1" "${@:2}" 2>/dev/null; }
 cp "$here"/../probes/*.exe "$WINEPREFIX/drive_c/probes/" 2>/dev/null
 : > "$WORK/launch.env"; for kv in "$@"; do echo "$kv" >> "$WORK/launch.env"; done
 out="$WORK/logs/profile"; rm -rf "$out"; mkdir -p "$out"
-open "/Applications/Lumen.app"
+open "/Applications/Altium Launcher.app"
 for _ in $(seq 1 40); do sleep 3; probe windows_all.exe | grep -a -q TDocumentForm && break; done
 sleep 25
 probe open_in_altium.exe "$doc" >/dev/null

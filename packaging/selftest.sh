@@ -5,7 +5,7 @@
 #
 #   selftest.sh [--windows] [<app>]
 #
-#   <app>       default /Users/Shared/altium-on-mac-build/app/Lumen.app
+#   <app>       default /Users/Shared/altium-launcher-build/app/Altium Launcher.app
 #   --windows   also run the checks that open windows on screen for a few seconds
 #               (floating-panel edge resize, Altium's installer starting if the
 #               installer is in ~/altium-wine/installer)
@@ -14,15 +14,15 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; proj="$(cd "$here/.." && pwd)"
 windows=0
 [ "${1:-}" = "--windows" ] && { windows=1; shift; }
-app="${1:-/Users/Shared/altium-on-mac-build/app/Lumen.app}"
+app="${1:-/Users/Shared/altium-launcher-build/app/Altium Launcher.app}"
 E="$app/Contents/Resources/support/engine.sh"
 [ -x "$E" ] || { echo "No app at $app" >&2; exit 2; }
-BUILDROOT=/Users/Shared/altium-on-mac-build
-export ALTIUM_ON_MAC_HOME="$BUILDROOT/selftest-home"
-export LUMEN_LOGS="$BUILDROOT/selftest-home/logs" LUMEN_APPS_DIR="$BUILDROOT/selftest-home/apps"
+BUILDROOT=/Users/Shared/altium-launcher-build
+export ALTIUM_LAUNCHER_HOME="$BUILDROOT/selftest-home"
+export ALTIUM_LAUNCHER_LOGS="$BUILDROOT/selftest-home/logs" ALTIUM_LAUNCHER_APPS_DIR="$BUILDROOT/selftest-home/apps"
 cleanup() {
   "$E" stop >/dev/null 2>&1
-  [ -d "$BUILDROOT/selftest-home" ] && /bin/rm -rf "/Users/Shared/altium-on-mac-build/selftest-home"
+  [ -d "$BUILDROOT/selftest-home" ] && /bin/rm -rf "/Users/Shared/altium-launcher-build/selftest-home"
 }
 cleanup
 fails=0
@@ -32,7 +32,7 @@ check() {   # name, text expected in the output (grep -E), command...
   if printf '%s\n' "$out" | grep -a -E -q -- "$want"; then echo "ok    $name"
   else echo "FAIL  $name"; printf '%s\n' "$out" | tail -5 | sed 's/^/        /'; fails=$((fails + 1)); fi
 }
-P="$ALTIUM_ON_MAC_HOME/prefix/drive_c/probes"
+P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"
 run() { local exe="$1"; shift; ( cd "$P" && "$E" run "C:\\probes\\$exe" "$@" ); }
 
 check "create the Windows environment"          "environment is ready"  "$E" prefix --scale 2
@@ -52,17 +52,17 @@ check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden
 check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
 check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
-check "separate Altium Designer app (own name, Lumen's Wine)" "altium_app_state=current" /bin/sh -c "
-  '$E' app >/dev/null && '$E' status && /usr/bin/defaults read '$LUMEN_APPS_DIR/Altium Designer.app/Contents/Info' CFBundleName"
+check "separate Altium Designer app (own name, Altium Launcher's Wine)" "altium_app_state=current" /bin/sh -c "
+  '$E' app >/dev/null && '$E' status && /usr/bin/defaults read '$ALTIUM_LAUNCHER_APPS_DIR/Altium Designer.app/Contents/Info' CFBundleName"
 
 if [ "$windows" = 1 ]; then
   # The edge-resize script addresses Wine and the environment through the build folder.
   mkdir -p "$BUILDROOT/prefixes"
   # a real folder there (left by a manual run) would turn the link into one inside it
   if [ -d "$BUILDROOT/prefixes/selftest" ] && [ ! -L "$BUILDROOT/prefixes/selftest" ]; then
-    /bin/rm -rf "/Users/Shared/altium-on-mac-build/prefixes/selftest"
+    /bin/rm -rf "/Users/Shared/altium-launcher-build/prefixes/selftest"
   fi
-  ln -sfn "$ALTIUM_ON_MAC_HOME/prefix" "$BUILDROOT/prefixes/selftest"
+  ln -sfn "$ALTIUM_LAUNCHER_HOME/prefix" "$BUILDROOT/prefixes/selftest"
   "$E" display 2 >/dev/null
   # focus moves to the Finder and back while the probe polls keys (patch 31)
   check "no window messages inside GetAsyncKeyState (patch 31)" "messages inside GetAsyncKeyState: 0 " /bin/sh -c "
@@ -74,15 +74,15 @@ if [ "$windows" = 1 ]; then
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
   # installed; it only adds a throwaway data folder under C:\probes there.
-  real="$HOME/Library/Application Support/Lumen/prefix"
+  real="$HOME/Library/Application Support/Altium Launcher/prefix"
   loader="$(find "$real/drive_c/Program Files/Altium/" -maxdepth 3 -iname WebView2Loader.dll 2>/dev/null | head -1)"
   if [ -n "$loader" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
     mkdir -p "$real/drive_c/probes"; cp "$proj/probes/webview2_probe.exe" "$real/drive_c/probes/"
     wl="C:\\${loader#"$real/drive_c/"}"; wl="${wl//\//\\}"
     check "Edge WebView2: no GPU process crash (patch 27)" "process failures seen: 0" /bin/sh -c "
-      cd '$real/drive_c/probes' && ALTIUM_ON_MAC_HOME='$HOME/Library/Application Support/Lumen' '$E' run 'C:\\probes\\webview2_probe.exe' '$wl' 'C:\\probes\\selftest-wv2' '' 25 stay"
-    [ -d "$real/drive_c/probes/selftest-wv2" ] && /bin/rm -rf "$HOME/Library/Application Support/Lumen/prefix/drive_c/probes/selftest-wv2"
-    ALTIUM_ON_MAC_HOME="$HOME/Library/Application Support/Lumen" "$E" stop >/dev/null 2>&1
+      cd '$real/drive_c/probes' && ALTIUM_LAUNCHER_HOME='$HOME/Library/Application Support/Altium Launcher' '$E' run 'C:\\probes\\webview2_probe.exe' '$wl' 'C:\\probes\\selftest-wv2' '' 25 stay"
+    [ -d "$real/drive_c/probes/selftest-wv2" ] && /bin/rm -rf "$HOME/Library/Application Support/Altium Launcher/prefix/drive_c/probes/selftest-wv2"
+    ALTIUM_LAUNCHER_HOME="$HOME/Library/Application Support/Altium Launcher" "$E" stop >/dev/null 2>&1
   fi
   setup="$(ls "$HOME"/altium-wine/installer/AltiumDesignerSetup*.exe 2>/dev/null | head -1)"
   if [ -n "$setup" ]; then

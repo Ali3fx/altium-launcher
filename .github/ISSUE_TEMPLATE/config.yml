@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Altium account, licence or subscription
+    url: https://www.altium.com/support
+    about: These are handled by Altium, not by this project.
+  - name: Security problem
+    url: https://github.com/Ali3fx/altium-launcher/security/advisories/new
+    about: Report it privately, please (see SECURITY.md).

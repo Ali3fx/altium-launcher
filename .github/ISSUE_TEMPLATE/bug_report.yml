@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in Altium Launcher or in Altium Designer running through it doesn't work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Problems with your Altium account, licence or subscription are for
+        Altium's support, not this project.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Altium Designer
+        2. File > Open Project…
+        3. …
+  - type: input
+    id: launcher
+    attributes:
+      label: Altium Launcher version
+      description: Altium Launcher > About
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: altium
+    attributes:
+      label: Altium Designer version
+      placeholder: "26.12.2"
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: "MacBook Pro M4, macOS 27.2"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The newest `altium-*.log` from `~/Library/Logs/Altium Launcher` (Altium Launcher > Help >
+        Activity > Open Log Folder). Read it before posting: remove anything that looks like a
+        licence key, serial number, e-mail address or sign-in data.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I use a genuine Altium Designer with my own licence.
+          required: true

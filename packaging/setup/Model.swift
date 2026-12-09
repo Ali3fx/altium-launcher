@@ -184,7 +184,7 @@ final class Model: ObservableObject {
             if s != status { status = s }
             loaded = true
             // Once Altium is installed, make the Altium Designer app (or remake it after
-            // Lumen was updated), once per session so a failure does not repeat forever.
+            // Altium Launcher was updated), once per session so a failure does not repeat forever.
             if s.ready && !s.running && (s.altiumAppState == "none" || s.altiumAppState == "stale") && idle && !triedApp {
                 triedApp = true
                 perform(step: nil, note: "Adding Altium Designer to Applications…", ["app"])
@@ -290,7 +290,7 @@ final class Model: ObservableObject {
     var hasAltiumApp: Bool { status.altiumAppState == "current" || status.altiumAppState == "stale" }
 
     /// Opens the separate Altium Designer app (making it first if it is missing), so Altium
-    /// runs under its own name and icon; Lumen stays open for settings.
+    /// runs under its own name and icon; Altium Launcher stays open for settings.
     func startAltium() {
         if fake { return }
         Task {
@@ -309,7 +309,7 @@ final class Model: ObservableObject {
 
     /// Brings the running Altium (the Altium Designer app) to the front.
     func showAltium() {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "local.lumen.altium").first?.activate()
+        NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.ali3fx.altium-launcher.altium").first?.activate()
     }
 
     /// The newest AltiumDesignerSetup….exe in Downloads or on the Desktop (finished

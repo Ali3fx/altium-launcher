@@ -126,11 +126,11 @@ struct HelpSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     item("Where do I open Altium Designer?",
-                         "From Applications, Launchpad or the Dock: Lumen adds an Altium Designer app there, with Altium’s own icon. Lumen itself is for set-up, settings and updates; if Altium Designer ever needs something, it opens Lumen.") {
+                         "From Applications, Launchpad or the Dock: Altium Launcher adds an Altium Designer app there, with Altium’s own icon. Altium Launcher itself is for set-up, settings and updates; if Altium Designer ever needs something, it opens Altium Launcher.") {
                         Button("Show Altium Designer") { model.reveal(model.status.altiumApp) }.disabled(!model.hasAltiumApp)
                     }
                     item("Where are my projects?",
-                         "Altium sees a Windows C: drive inside the app’s data folder. Projects saved to Public Documents are in Lumen › prefix › drive_c › users › Public › Documents.") {
+                         "Altium sees a Windows C: drive inside the app’s data folder. Projects saved to Public Documents are in Altium Launcher › prefix › drive_c › users › Public › Documents.") {
                         Button("Show Public Documents") { model.reveal(model.documentsPath) }.disabled(model.documentsPath.isEmpty)
                     }
                     item("How do I update Altium?",
@@ -140,7 +140,7 @@ struct HelpSheet: View {
                     item("Something looks wrong or Altium closes.",
                          "Each start writes a log file. Open the log folder from Activity and include the newest altium-….log when you report it.")
                     item("How do I remove everything?",
-                         "Quit Altium, move Lumen and Altium Designer from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
+                         "Quit Altium, move Altium Launcher and Altium Designer from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
                         HStack {
                             Button("Show Data Folder") { model.reveal(model.status.data) }.disabled(model.status.data.isEmpty)
                             Button("Show Log Folder") { model.reveal(model.status.logs) }.disabled(model.status.logs.isEmpty)
@@ -173,10 +173,10 @@ struct AboutSheet: View {
             VStack(spacing: 16) {
                 AppIcon(size: 84)
                 VStack(spacing: 4) {
-                    Text("Lumen").font(Style.font(20, .bold))
+                    Text("Altium Launcher").font(Style.font(20, .bold))
                     Text("Version \(model.appVersion)").font(Style.font(12)).foregroundStyle(.secondary)
                 }
-                Text("Lumen runs Altium Designer on Apple Silicon through Wine (built from CodeWeavers’ CrossOver 26.3 source) under Rosetta 2, with Direct3D on Metal from DXMT.")
+                Text("Altium Launcher runs Altium Designer on Apple Silicon through Wine (built from CodeWeavers’ CrossOver 26.3 source) under Rosetta 2, with Direct3D on Metal from DXMT.")
                     .font(Style.font(13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Notice(text: "This project is not made, endorsed or supported by Altium. It contains no Altium software: Altium Designer is installed with your own account and licence through Altium’s installer.",
@@ -184,11 +184,12 @@ struct AboutSheet: View {
                 Card(inset: 14) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Included").font(Style.font(13, .semibold))
-                        Text("Wine (LGPL 2.1), DXMT, MoltenVK, GnuTLS, Nettle, GMP, FreeType. Their licences and the source of this app’s Wine changes come with the app.")
+                        Text("Altium Launcher is open source (LGPL 2.1 or later). Included: Wine, DXMT, MoltenVK, GnuTLS, Nettle, GMP, FreeType. Their licences and the source of the Wine changes come with the app.")
                             .font(Style.font(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Button("Licences") { model.open((Bundle.main.resourcePath ?? "") + "/licenses") }
                             Button("Source") { model.open((Bundle.main.resourcePath ?? "") + "/source") }
+                            Button("GitHub") { NSWorkspace.shared.open(Updates.projectPage) }
                         }
                         .controlSize(.small)
                     }

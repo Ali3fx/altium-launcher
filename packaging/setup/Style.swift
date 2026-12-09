@@ -6,9 +6,9 @@ import AppKit
 import SwiftUI
 
 enum Style {
-    /// Lumen's violet (the icon's): white text on it reads at about 6:1.
-    static let accent = Color(red: 0.33, green: 0.27, blue: 0.84)
-    static let accentGlow = Color(red: 0.52, green: 0.45, blue: 1.0)
+    /// Altium Launcher's teal (the icon's): white text on it reads at about 5.5:1.
+    static let accent = Color(red: 0.043, green: 0.447, blue: 0.522)
+    static let accentGlow = Color(red: 0.24, green: 0.80, blue: 0.74)
     static let success = Color(red: 0.20, green: 0.68, blue: 0.40)
     static let warning = Color(red: 0.93, green: 0.58, blue: 0.13)
     static let windowWidth: CGFloat = 560
@@ -27,7 +27,7 @@ enum Style {
     }
     /// The accent as small text: lighter on dark backgrounds so it stays readable.
     static func accentText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.70, green: 0.66, blue: 1.0) : accent
+        scheme == .dark ? Color(red: 0.45, green: 0.88, blue: 0.82) : accent
     }
 }
 

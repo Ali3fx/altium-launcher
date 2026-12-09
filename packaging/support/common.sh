@@ -1,26 +1,36 @@
-# Shared by the launcher and the set-up engine inside Lumen.app.
+# Shared by the launcher and the set-up engine inside Altium Launcher.app.
 # Expects RES = <app>/Contents/Resources. Everything the app changes lives in DATA.
 WINEROOT="${ALTIUM_WINE_ROOT:-$RES/wine}"
 WINE="$WINEROOT/bin/wine"; WINESERVER="$WINEROOT/bin/wineserver"
 LOADER="$WINEROOT/lib/wine/x86_64-unix/wine"       # Wine's loader; ntdll.so is beside it
-DATA="${ALTIUM_ON_MAC_HOME:-$HOME/Library/Application Support/Lumen}"
+DATA="${ALTIUM_LAUNCHER_HOME:-$HOME/Library/Application Support/Altium Launcher}"
 export WINEPREFIX="$DATA/prefix"                   # the Windows environment (may be a link)
-LOGDIR="${LUMEN_LOGS:-$HOME/Library/Logs/Lumen}"
+LOGDIR="${ALTIUM_LAUNCHER_LOGS:-$HOME/Library/Logs/Altium Launcher}"
+# Development builds before 1.0 were called Lumen: carry their data and logs over once,
+# while nothing of Wine's is running from them.
+if [ -z "${ALTIUM_LAUNCHER_HOME:-}" ] && [ ! -e "$DATA" ] && [ -d "$HOME/Library/Application Support/Lumen" ] &&
+   ! /usr/bin/pgrep -x wineserver >/dev/null; then
+  /bin/mv "$HOME/Library/Application Support/Lumen" "$DATA" 2>/dev/null || true
+fi
+if [ -z "${ALTIUM_LAUNCHER_LOGS:-}" ] && [ ! -e "$LOGDIR" ] && [ -d "$HOME/Library/Logs/Lumen" ]; then
+  /bin/mv "$HOME/Library/Logs/Lumen" "$LOGDIR" 2>/dev/null || true
+fi
 MARKER="$WINEPREFIX/.altium-on-mac"                # written once our settings are applied
 CONFIG_VERSION=1
-# The separate "Altium Designer" app Lumen makes (engine.sh app): its own name and icon in
-# the Dock, while Wine and the data stay Lumen's. LUMEN_APPS_DIR overrides the folder.
-ALTIUM_APP_ID="local.lumen.altium"
+# The separate "Altium Designer" app Altium Launcher makes (engine.sh app): its own name and icon in
+# the Dock, while Wine and the data stay Altium Launcher's. ALTIUM_LAUNCHER_APPS_DIR overrides the folder.
+ALTIUM_APP_ID="io.github.ali3fx.altium-launcher.altium"
+ALTIUM_APP_ID_OLD="local.lumen.altium"
 altium_app_dir() {
-  if [ -n "${LUMEN_APPS_DIR:-}" ]; then echo "$LUMEN_APPS_DIR"
+  if [ -n "${ALTIUM_LAUNCHER_APPS_DIR:-}" ]; then echo "$ALTIUM_LAUNCHER_APPS_DIR"
   elif [ -w /Applications ]; then echo /Applications
   else echo "$HOME/Applications"; fi
 }
 ALTIUM_APP="$(altium_app_dir)/Altium Designer.app"
-# Checksum of Lumen's loader; the app records it, because signing changes the app's copy.
+# Checksum of Altium Launcher's loader; the app records it, because signing changes the app's copy.
 loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk '{print $1 "-" $2}'; }
-# Is the app at $1 made from this Lumen's Wine?
-altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/lumen-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
+# Is the app at $1 made from this Altium Launcher's Wine?
+altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/launcher-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
 # How a running Altium shows up in the process list (Wine sets the Windows path as title).
 RUNNING='^[A-Za-z]:\\.*\\X2\.exe'
 

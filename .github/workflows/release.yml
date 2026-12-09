@@ -1,0 +1,54 @@
+name: Release build
+
+# Builds the app on a GitHub macOS runner and attaches it to a draft release for an
+# existing tag. Started by hand: Actions > Release build > Run workflow.
+# packaging/publish_release.sh does the same on a Mac. macOS runner minutes cost 10x on
+# private repositories. The SpaceMouse helper needs 3DxWare for macOS, which runners
+# lack, so builds made here leave it out.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build, for example v1.0.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Tools
+        run: |
+          brew install bison mingw-w64 pkgconf
+          /usr/sbin/softwareupdate --install-rosetta --agree-to-license || true
+          if [ ! -x /Library/Developer/CommandLineTools/usr/bin/clang ]; then
+            echo "TOOLBIN=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin" >> "$GITHUB_ENV"
+            echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+          fi
+      - name: Build and self-test
+        run: |
+          version="${TAG#v}"
+          grep -qx "APP_VERSION=$version" packaging/make_app.sh ||
+            { echo "::error::APP_VERSION in make_app.sh does not match $TAG"; exit 1; }
+          packaging/make_release.sh --dmg "$RUNNER_TEMP/Altium-Launcher-$version.dmg"
+      - name: Upload to the draft release
+        run: |
+          version="${TAG#v}"; cd "$RUNNER_TEMP"
+          dmg="Altium-Launcher-$version.dmg"; src="Altium-Launcher-$version-third-party-sources.tar"
+          tar -cf "$src" -C /Users/Shared/altium-launcher-build/downloads crossover-sources-26.3.0.tar.gz \
+            gnutls-3.8.13.tar.xz nettle-3.10.2.tar.gz freetype-2.13.3.tar.gz
+          shasum -a 256 "$dmg" "$src" > SHA256SUMS.txt
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Altium Launcher $version" --notes "Built by GitHub Actions."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$dmg" "$src" SHA256SUMS.txt

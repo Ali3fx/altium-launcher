@@ -9,16 +9,17 @@
 #
 # Steps:
 # 1. Wine and its libraries, relocatable, from pristine sources plus patches/, in
-#    /Users/Shared/altium-on-mac-build (a neutral folder, so that no personal folder
+#    /Users/Shared/altium-launcher-build (a neutral folder, so that no personal folder
 #    name ends up in the binaries). About six minutes on an M5 Pro.
 # 2. The SpaceMouse pieces (spacemouse/build.sh) and the test probes (probes/build.sh).
 # 3. The app (make_app.sh): Wine + DXMT + launcher + set-up window.
 # 4. selftest.sh on the result.
-# DXMT is not downloaded here: make_app.sh takes the unpacked build kept in
-# ~/altium-wine/downloads (its CI download link expires; keep that folder).
+# DXMT: DXMT's own CI builds expire, so the pinned one is kept as an asset of this
+# project's "deps" release; fetch_dxmt.sh downloads and hash-checks it when no local
+# copy exists (~/altium-wine/downloads/dxmt-0060b56d, or DXMT_DIR).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; proj="$(cd "$here/.." && pwd)"
-BUILDROOT=/Users/Shared/altium-on-mac-build
+BUILDROOT=/Users/Shared/altium-launcher-build
 rebuild=0; test=1; pass=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,13 +36,15 @@ for f in "$HOME"/altium-wine/downloads/*.tar*; do
   [ -e "$BUILDROOT/downloads/$(basename "$f")" ] || ln "$f" "$BUILDROOT/downloads/" 2>/dev/null || cp "$f" "$BUILDROOT/downloads/"
 done
 if [ "$rebuild" = 1 ]; then
-  for d in build deps dist stage; do
-    [ -d "$BUILDROOT/$d" ] && /bin/rm -rf "/Users/Shared/altium-on-mac-build/$d"
+  for d in src build deps dist stage; do   # src too: patches apply to pristine sources
+    [ -d "$BUILDROOT/$d" ] && /bin/rm -rf "/Users/Shared/altium-launcher-build/$d"
   done
 fi
 if [ ! -x "$BUILDROOT/dist/bin/wine" ] || [ ! -f "$BUILDROOT/dist/lib/libfreetype.6.dylib" ]; then
   ALTIUM_WINE_WORK="$BUILDROOT" RELOCATABLE=1 "$proj/build/build_wine.sh" all
 fi
+# DXMT: a kept copy, else the pinned build from this project's "deps" release.
+[ -n "${DXMT_DIR:-}" ] || [ -d "$HOME/altium-wine/downloads/dxmt-0060b56d" ] || "$here/fetch_dxmt.sh"
 "$proj/spacemouse/build.sh" >/dev/null
 "$proj/probes/build.sh" >/dev/null || echo "note: some probes did not build; their self-test checks will fail"
 "$here/make_app.sh" ${pass[@]+"${pass[@]}"}

@@ -21,7 +21,7 @@ RELOCATABLE="${RELOCATABLE:-0}"
 
 WORK="${ALTIUM_WINE_WORK:-$HOME/altium-wine}"
 case "$WORK" in *[[:space:]]*) echo "Workspace path must not contain spaces: $WORK" >&2; exit 1 ;; esac
-JOBS="${JOBS:-12}"
+JOBS="${JOBS:-$(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
 DL="$WORK/downloads"; SRC="$WORK/src"; DEPS="$WORK/deps"; BUILD="$WORK/build"
 LOGS="$WORK/logs"; DIST="$WORK/dist"
 mkdir -p "$DL" "$SRC" "$DEPS/lib" "$BUILD" "$LOGS"
@@ -82,7 +82,7 @@ unpack() {
 # nothing runs under `arch -x86_64`: configure and make run natively, call the
 # real tools in $TOOLBIN, and are told the machine is x86_64 so the x86_64
 # programs they build are run directly (through Rosetta).
-TOOLBIN=/Library/Developer/CommandLineTools/usr/bin
+TOOLBIN="${TOOLBIN:-/Library/Developer/CommandLineTools/usr/bin}"   # CI may point it at Xcode's
 TRIPLE=x86_64-apple-darwin
 native_env() {
   export SDKROOT="${SDKROOT:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
@@ -207,7 +207,7 @@ wine() {
 
 # Relocatable build: copy the libraries we built into dist/lib and make them refer to
 # each other by position (@loader_path) instead of by the build folder's path.
-NEUTRAL_PREFIX=/opt/altium-on-mac
+NEUTRAL_PREFIX=/opt/altium-launcher
 bundle_libs() {
   local lib dep name
   for lib in libfreetype.6.dylib libgnutls.30.dylib libnettle.8.dylib libhogweed.6.dylib \

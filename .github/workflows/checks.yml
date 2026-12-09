@@ -1,0 +1,54 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax
+        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+      - name: ShellCheck (errors)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
+
+  patches:
+    name: Patches apply to CrossOver 26.3
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: crossover-sources-26.3.0.tar.gz
+      SHA256: ac99c8ca4b3848f3e81784135f023df266b61c2345726ea55a50b3e030dd6872
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.SOURCE }}
+          key: ${{ env.SOURCE }}-${{ env.SHA256 }}
+      - name: Download the source
+        run: |
+          [ -f "$SOURCE" ] || curl --fail --location --proto '=https' --silent --show-error -o "$SOURCE" \
+            "https://media.codeweavers.com/pub/crossover/source/$SOURCE"
+          echo "$SHA256  $SOURCE" | sha256sum -c -
+      - name: Apply every patch in order
+        run: |
+          mkdir src && tar -xzf "$SOURCE" -C src sources/wine
+          for p in patches/*.patch; do
+            if patch -N -F0 -p1 -d src/sources/wine -i "$PWD/$p" > patch.log; then echo "ok  $p"
+            else cat patch.log; echo "::error file=$p::does not apply"; exit 1; fi
+          done
+
+  window:
+    name: Set-up window compiles
+    # macOS minutes cost 10x on private repositories: only once the project is public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swiftc -O -target arm64-apple-macos13.0 -o "$RUNNER_TEMP/AltiumLauncher" packaging/setup/*.swift

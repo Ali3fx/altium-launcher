@@ -1,9 +1,9 @@
-// The icon of a Windows program, for the Altium Designer app Lumen makes: the first icon
+// The icon of a Windows program, for the Altium Designer app Altium Launcher makes: the first icon
 // group in the .exe's resources, put together as an .ico (which ImageIO reads), drawn on
 // the macOS icon grid and written as an .icns. It reads the user's own installed copy of
-// Altium; nothing of Altium's is shipped with Lumen.
+// Altium; nothing of Altium's is shipped with Altium Launcher.
 //
-//   AltiumSetup --windows-icon <program.exe> <out.icns>
+//   AltiumLauncher --windows-icon <program.exe> <out.icns>
 
 import AppKit
 import ImageIO

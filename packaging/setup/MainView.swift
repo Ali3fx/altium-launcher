@@ -21,7 +21,7 @@ struct MainView: View {
             Spacer(minLength: 20)
 
             VStack(spacing: 12) {
-                Text("Lumen \(model.appVersion) · Not made or endorsed by Altium")
+                Text("Altium Launcher \(model.appVersion) · Not made or endorsed by Altium")
                     .font(Style.font(11)).foregroundStyle(.tertiary)
                 HStack(spacing: 10) {
                     FooterTile(title: "Settings", symbol: "gearshape") { model.sheet = .settings }
@@ -65,7 +65,7 @@ struct MainView: View {
 
     private var title: String {
         switch model.screen {
-        case .loading, .setup: return "Lumen"
+        case .loading, .setup: return "Altium Launcher"
         case .working(.rosetta): return "Installing Rosetta"
         case .working(.environment): return "Creating the Windows environment"
         case .working(.altium): return "Installing Altium Designer"
@@ -92,7 +92,7 @@ struct MainView: View {
         case .ready:
             let version = s.altiumVersion.isEmpty ? "" : " \(s.altiumVersion)"
             return "Altium Designer\(version) is set up and has its own app in Applications."
-        case .running: return "It runs as its own app, with its own Dock icon. Lumen stays here for settings."
+        case .running: return "It runs as its own app, with its own Dock icon. Altium Launcher stays here for settings."
         }
     }
 
@@ -168,7 +168,7 @@ struct MainView: View {
             Notice(text: "On the installer’s last page, untick “Launch Altium Designer”. When it closes, choose Open Altium Designer here.",
                    symbol: "lightbulb")
         case .ready:
-            Notice(text: "Open Altium Designer from Applications, Launchpad or the Dock, like any app. Use Lumen for settings and updates.",
+            Notice(text: "Open Altium Designer from Applications, Launchpad or the Dock, like any app. Use Altium Launcher for settings and updates.",
                    symbol: "square.grid.2x2")
         default:
             EmptyView()

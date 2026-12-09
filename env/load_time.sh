@@ -14,7 +14,7 @@ cp "$here"/../probes/*.exe "$WINEPREFIX/drive_c/probes/" 2>/dev/null
 : > "$WORK/launch.env"; for kv in "$@"; do echo "$kv" >> "$WORK/launch.env"; done
 ex='C:\users\Public\Documents\Altium\AD26\Examples'
 t0=$(python3 -I -c 'import time; print(time.time())')
-open "/Applications/Lumen.app"
+open "/Applications/Altium Launcher.app"
 for _ in $(seq 1 60); do sleep 2; probe windows_all.exe | grep -a -q TDocumentForm && break; done
 pid=$(pgrep -f "$RUN" | head -1)
 python3 -I - "$pid" "$t0" "$label" "${*:-default}" <<'PY' &

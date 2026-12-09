@@ -1,18 +1,70 @@
-# Lumen
+<p align="center">
+  <img src="docs/assets/icon.png" width="128" height="128" alt="Altium Launcher icon">
+</p>
 
-**Altium Designer on your Mac.** Lumen runs Altium Designer 26 on an Apple Silicon Mac without
-a Windows virtual machine.
-The approach follows [Recall](https://github.com/AsherJN/recall): a Wine built from the source
-CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2, with Direct3D 11 on Metal from
-[DXMT](https://github.com/3Shain/dxmt), plus a set of Wine fixes made for Altium. It ships as
-one self-contained Mac app, `Lumen.app`, with a set-up window that installs everything else.
+<h1 align="center">Altium Launcher</h1>
 
-This project is not made, endorsed or supported by Altium. It contains no Altium software: you
-install Altium with your own account and licence through Altium's own installer.
+<p align="center">
+  <b>Run Altium Designer on an Apple Silicon Mac, without a Windows virtual machine.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Ali3fx/altium-launcher/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Ali3fx/altium-launcher?label=release"></a>
+  <img alt="macOS 15 or later on Apple Silicon" src="https://img.shields.io/badge/macOS-15%2B%20%C2%B7%20Apple%20Silicon-black">
+  <a href="LICENSE"><img alt="Licence: LGPL 2.1 or later" src="https://img.shields.io/badge/licence-LGPL--2.1--or--later-blue"></a>
+  <a href="https://github.com/Ali3fx/altium-launcher/actions/workflows/checks.yml"><img alt="Checks" src="https://github.com/Ali3fx/altium-launcher/actions/workflows/checks.yml/badge.svg"></a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/window.png" width="420" alt="The Altium Launcher window, ready to open Altium Designer">
+</p>
+
+Altium Launcher is a Mac app that installs and runs **Altium Designer 26** on Apple Silicon. Inside
+is a Wine built from the source CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2,
+with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and more than thirty Wine
+fixes made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall).
+
+> [!IMPORTANT]
+> Altium Launcher is not made, endorsed or supported by Altium. It contains no Altium software:
+> you install Altium Designer with your own Altium account and licence, through Altium's own
+> installer.
+
+## Features
+
+- **One app to set it all up.** The window installs Rosetta, creates the Windows environment, and
+  runs Altium's installer (it picks up `AltiumDesignerSetup….exe` from Downloads by itself).
+- **Altium Designer as a real Mac app.** An **Altium Designer** app with Altium's own icon appears
+  in Applications; open it from there, Launchpad or the Dock. One Dock icon, a native title bar,
+  full screen, smooth window dragging and tiling.
+- **Fast drawing.** Schematic, PCB and 3D views use Direct3D 11 and Direct2D on Metal.
+- **3Dconnexion SpaceMouse** support through 3DxWare for macOS.
+- **Settings in one place:** updating Altium, display scaling, SpaceMouse, logs and maintenance.
+- **Update checks** against this project's releases (Altium Launcher › Check for Updates…).
+
+## Install
+
+1. Download the newest `Altium-Launcher-<version>.dmg` from
+   [Releases](https://github.com/Ali3fx/altium-launcher/releases/latest) and drag
+   **Altium Launcher** to Applications.
+2. Open it. The app is not notarised by Apple, so macOS blocks it the first time: open
+   **System Settings › Privacy & Security** and click **Open Anyway**.
+3. Follow the window. altium.com hands out the installer only after you sign in, so the window
+   opens the download page; Altium's installer then signs you in and downloads the program
+   (several GB).
+4. Open **Altium Designer** from Applications. Use Altium Launcher for settings and updates.
+
+**Requirements:** an Apple Silicon Mac, macOS 15 or later, about 10 GB of free disk space, and your
+own Altium Designer licence. Developed and tested on macOS 27 with Altium Designer 26.12; older
+macOS versions are untried.
+
+**Where things are:** the Windows environment and Altium live in
+`~/Library/Application Support/Altium Launcher` (Altium's C: drive is `prefix/drive_c`), logs in
+`~/Library/Logs/Altium Launcher`. To update, replace the app; your environment and Altium stay.
+To remove everything, quit Altium, move both apps to the Trash and delete those two folders.
 
 ## Status
 
-Tested on an M5 Pro, macOS 27.2, with Altium Designer 26.12.2:
+Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 
 | Works | Notes |
 |---|---|
@@ -20,61 +72,54 @@ Tested on an M5 Pro, macOS 27.2, with Altium Designer 26.12.2:
 | Schematic and PCB editing, 3D view, outputs, saving | Direct3D 11 through DXMT; Direct2D fixes (patches 6, 7, 9, 21, 23) |
 | Mac window behaviour | one Dock icon, native title bar and full screen, smooth dragging, tiling (16–22) |
 | Floating panels resize by their edges | patch 25 |
-| Opening projects (File → Open Project) | patch 33 |
-| Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30, see below) |
+| Opening projects (File › Open Project) | patch 33 |
+| Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-Known gaps: idle CPU use of 30–40 % of a core; Microsoft Edge WebView2 itself cannot draw (it needs
-DirectComposition), so Altium is set to use its bundled CefSharp browser; the app is not
-notarised. Details of every finding are in [`docs/NOTES.md`](docs/NOTES.md).
+**Known gaps:** idle CPU use of 30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
+DirectComposition), so Altium is set to use its bundled CefSharp browser. The app is not notarised.
+Every finding is written up in [`docs/NOTES.md`](docs/NOTES.md).
 
-## Using it
+## Building from source
 
-1. Build the app (below) or take a built `Lumen-<version>.dmg`.
-2. Drag **Lumen** to Applications and open it. Unnotarised: the first time, approve it
-   in System Settings → Privacy & Security → Open Anyway.
-3. The set-up window installs Rosetta, creates the Windows environment and runs Altium's
-   installer. altium.com only hands out `AltiumDesignerSetup….exe` after you sign in, so the
-   window opens the download page and then picks the installer up from Downloads by itself.
-4. Lumen then adds an **Altium Designer** app to Applications, with Altium's own icon (taken
-   from your installation). Open Altium from there, Launchpad or the Dock: it runs as its own
-   app. Lumen stays the place for set-up, Settings (update Altium, display scaling,
-   SpaceMouse, maintenance), Activity, Help and About.
-
-Data lives in `~/Library/Application Support/Lumen` (the Windows environment is `prefix/`),
-logs in `~/Library/Logs/Lumen`.
-
-## Building
-
-Needs Apple's Command Line Tools, and from Homebrew: `bison`, `mingw-w64`, `pkgconf`, `python3`.
+Needs Apple's Command Line Tools and, from Homebrew, `bison`, `mingw-w64` and `pkgconf`.
+3DxWare for macOS is needed only for the SpaceMouse helper.
 
 ```bash
 packaging/make_release.sh --install
 ```
 
-That builds Wine and its libraries from hash-checked sources with all patches applied, in
-`/Users/Shared/altium-on-mac-build` (a neutral path so no personal folder names end up in the
-binaries; about six minutes on an M5 Pro), the SpaceMouse pieces and probes, assembles
-`Lumen.app`, runs the self-test and installs the app. Options: `--dmg <file>` writes a disk
-image, `--rebuild` starts Wine from scratch.
+This builds Wine and its libraries from hash-checked sources with every patch applied (in
+`/Users/Shared/altium-launcher-build`, a neutral path so no personal folder names end up in the
+binaries; about six minutes on an M5 Pro), downloads the pinned DXMT build, builds the SpaceMouse
+pieces and test probes, assembles `Altium Launcher.app`, runs the self-test and installs the app.
+`--dmg <file>` writes a disk image; `--rebuild` starts Wine from scratch.
 
-**DXMT** is not downloaded by the scripts. The app needs a DXMT build with Direct2D interop
-(merged as DXMT PR 222, after release v0.80); the CI build of commit `0060b56d` was used. Put
-the unpacked build where `packaging/make_app.sh` looks (`~/altium-wine/downloads/dxmt-0060b56d/…`)
-or pass `--dxmt <dir>`.
+`packaging/selftest.sh` checks a built app in a throwaway environment: Direct3D 11, Direct2D
+interop, the crypto and network fixes, HTTPS, SpaceMouse, panel resizing, the drawing fixes, the
+Altium Designer app, and that Altium's installer starts.
 
-`packaging/selftest.sh [--windows]` checks a built app in a throwaway environment: Direct3D 11
-level, Direct2D interop, the crypto and network fixes, HTTPS, SpaceMouse, panel resizing, the
-drawing fixes, and that Altium's installer starts.
+**DXMT:** the app needs a DXMT build with Direct2D interop (DXMT PR 222, merged after v0.80). DXMT's
+CI builds expire, so the tested build of commit `0060b56d` is kept as an asset of this project's
+[`deps` release](https://github.com/Ali3fx/altium-launcher/releases/tag/deps);
+`packaging/fetch_dxmt.sh` downloads and hash-checks it. `--dxmt <dir>` uses another build.
 
-## Layout
+### Releases
+
+Releases are made with `packaging/publish_release.sh` from a clean `main`: it rebuilds everything,
+runs the self-test, writes the disk image, attaches the exact third-party sources the Wine was built
+from, tags the commit and creates a **draft** GitHub release with notes from
+[`CHANGELOG.md`](CHANGELOG.md). The **Release build** workflow does the same on a GitHub macOS
+runner (Actions › Release build › Run workflow).
+
+## Repository layout
 
 | Folder | What |
 |---|---|
 | `build/build_wine.sh` | builds Wine (CrossOver 26.3 source) and its libraries; `RELOCATABLE=1` for the app |
 | `patches/` | the Wine fixes, applied in name order |
 | `patches-experimental/` | work that is not in the build (cross-process Core Animation layer hosting) |
-| `packaging/` | the app: launcher, SwiftUI set-up window (`setup/`), set-up engine (`support/engine.sh`), `make_app.sh`, `make_release.sh`, `selftest.sh` |
+| `packaging/` | the app: launcher, SwiftUI set-up window (`setup/`), set-up engine (`support/engine.sh`), `make_app.sh`, `make_release.sh`, `selftest.sh`, `publish_release.sh` |
 | `spacemouse/` | 3Dconnexion bridge: Mac helper + TDxInput COM stand-in for Altium |
 | `probes/` | small Windows test programs used to find and check each fix (`probes/build.sh`) |
 | `env/` | development scripts for a Wine environment in `~/altium-wine` (run, trace, benchmark) |
@@ -109,8 +154,24 @@ drawing fixes, and that Altium's installer starts.
 | 32 | opt-in activation log (`WINE_LOG_ACTIVATION=1`, on in the app; `=2` adds focus, stacks, Mac focus hand-overs) |
 | 33 | destroying a hidden window that holds the focus moves the focus to its parent, as on Windows ("Control 'View…' has no parent window" after File → Open Project) |
 
+## Contributing
+
+Bug reports and fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first, especially the
+part about logs: they can contain licence data, so check them before posting.
+
 ## Licence
 
-Not decided yet. The patches change Wine and are under Wine's licence (LGPL 2.1 or later). The
-built app contains Wine, DXMT, MoltenVK, GnuTLS, Nettle, GMP and FreeType; their licence texts
-are copied into the app (`Contents/Resources/licenses`).
+Altium Launcher is free software under the [GNU Lesser General Public License 2.1 or later](LICENSE),
+the same licence as Wine, which its patches change. The built app also contains DXMT (LGPL 2.1 or
+later), MoltenVK (Apache 2.0), GnuTLS (LGPL 2.1 or later), Nettle and GMP (LGPL 3 or later / GPL 2
+or later), FreeType (FreeType licence) and wine-mono; their licence texts are inside the app under
+`Contents/Resources/licenses`.
+
+Altium and Altium Designer are trademarks of their respective owners; they are used here only to
+say what this project works with.
+
+## Thanks
+
+[Recall](https://github.com/AsherJN/recall) for the recipe, [CodeWeavers](https://www.codeweavers.com)
+for publishing CrossOver's source, the [Wine](https://www.winehq.org) project, and
+[DXMT](https://github.com/3Shain/dxmt) by Feifan He.

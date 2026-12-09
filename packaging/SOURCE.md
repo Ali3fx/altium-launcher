@@ -1,10 +1,14 @@
 # Source of the Wine inside this app
 
+Altium Launcher's own source, including every patch, is at
+https://github.com/Ali3fx/altium-launcher (each release is a tag there). Each release also
+offers the exact third-party sources listed below as one archive.
+
 The Wine in `Contents/Resources/wine` is free software (LGPL 2.1 or later). It is built
 from the source CodeWeavers publishes for CrossOver 26.3 with the patches in `patches/`
 applied in name order, by `build_wine.sh` in this folder:
 
-    RELOCATABLE=1 ALTIUM_WINE_WORK=/Users/Shared/altium-on-mac-build ./build_wine.sh all
+    RELOCATABLE=1 ALTIUM_WINE_WORK=/Users/Shared/altium-launcher-build ./build_wine.sh all
 
 (`build_wine.sh` expects `patches/` one folder above itself, as in the project layout.)
 The script downloads and hash-checks its inputs:

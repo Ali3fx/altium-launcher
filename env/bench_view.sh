@@ -13,10 +13,10 @@ pgrep -f '^C:.Program Files.Altium.AD26.X2.exe' >/dev/null && { echo "Altium is 
 probe() { WINEDEBUG=-all "$WINE" "C:\\probes\\$1" "${@:2}" 2>/dev/null; }
 cp "$here"/../probes/*.exe "$WINEPREFIX/drive_c/probes/" 2>/dev/null
 { echo "WINE_MAC_FRAME_STATS=1"; for kv in "$@"; do echo "$kv"; done; } > "$WORK/launch.env"
-open "/Applications/Lumen.app"
+open "/Applications/Altium Launcher.app"
 for _ in $(seq 1 40); do sleep 3; probe windows_all.exe | grep -a -q TDocumentForm && break; done
 sleep 25
-log="$(ls -t "$HOME/Library/Logs/Lumen"/altium-*.log | head -1)"
+log="$(ls -t "$HOME/Library/Logs/Altium Launcher"/altium-*.log | head -1)"
 lines() { wc -l < "$log" | tr -d ' '; }
 fps() {  # from-line: frames per burst for the busiest layer
   tail -n +"$1" "$log" | grep -a 'frame stats:' | python3 -I -c '
