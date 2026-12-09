@@ -160,7 +160,7 @@ func snapshot(to path: String, state: String, appearance: String) {
 }
 
 /// Altium Launcher's icon: three stacked plates on a teal tile, a nod to a board's layer
-/// stack. The macOS icon grid: an 824 px continuous-corner tile on a 1024 px canvas.
+/// stack. The macOS icon grid: an 824 px tile on a 1024 px canvas.
 func launcherIcon(to path: String) {
     let side = 1024
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
@@ -174,15 +174,9 @@ func launcherIcon(to path: String) {
                 blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
     }
     func gradient(_ colors: [CGColor]) -> CGGradient { CGGradient(colorsSpace: space, colors: colors as CFArray, locations: nil)! }
-    // the tile: a superellipse (n = 5), close to Apple's continuous corners
-    let tile = CGMutablePath()
-    for i in 0...720 {
-        let t = CGFloat(i) / 720 * 2 * .pi, n: CGFloat = 5
-        let x = 512 + 412 * (cos(t) < 0 ? -1 : 1) * pow(abs(cos(t)), 2 / n)
-        let y = 512 + 412 * (sin(t) < 0 ? -1 : 1) * pow(abs(sin(t)), 2 / n)
-        i == 0 ? tile.move(to: CGPoint(x: x, y: y)) : tile.addLine(to: CGPoint(x: x, y: y))
-    }
-    tile.closeSubpath()
+    // the tile: Apple's grid (824 px, corner radius 186). macOS 26+ shows icons of another
+    // shape (a superellipse, for one) shrunk on a grey or black plate.
+    let tile = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 186, cornerHeight: 186, transform: nil)
     c.saveGState()
     c.setShadow(offset: CGSize(width: 0, height: -14), blur: 34, color: rgb(0x000000, 0.32))
     c.addPath(tile); c.setFillColor(rgb(0x075E78)); c.fillPath()
