@@ -1244,8 +1244,9 @@ Recall's arrangement: a launcher for settings and updates, and Altium as its own
   Designer app with the old id `local.lumen.altium` counts as `stale`, so it is remade.
   `make_app.sh --install` moves an old `Lumen.app` (id `local.lumen`) to the Trash.
 - **Icon:** three stacked plates on teal (a nod to a board's layer stack), drawn by
-  `AltiumLauncher --icon` on a superellipse tile. The old icon looked flat once macOS 26+ added
-  its glass edge. The window's accent follows the icon (teal `#0B7285`, white text ≈ 5.5:1).
+  `AltiumLauncher --icon`. The old icon looked flat once macOS 26+ added its glass edge. The tile
+  must have Apple's grid shape (824 px rounded rectangle, radius 186): with a superellipse tile
+  macOS showed the icon shrunk on a black plate. The window's accent follows the icon (teal `#0B7285`, white text ≈ 5.5:1).
 - **Build folder** is now `/Users/Shared/altium-launcher-build` (Wine's neutral prefix
   `/opt/altium-launcher`); `make_release.sh --rebuild` now also removes `src`, so patches always
   apply to pristine sources.
