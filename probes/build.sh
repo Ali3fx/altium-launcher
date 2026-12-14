@@ -5,7 +5,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; cd "$here"
 CC=x86_64-w64-mingw32-gcc
 LIBS="-luser32 -lgdi32 -lole32 -loleaut32 -luuid -ladvapi32 -lshell32 -ld3d11 -ldxgi -ldxguid -ld2d1 -ldwrite \
--lbcrypt -lwininet -liphlpapi -lws2_32 -lwinmm -lpsapi"
+-ld3d9 -lbcrypt -lwininet -liphlpapi -lws2_32 -lwinmm -lpsapi"
 fails=0
 [ $# -gt 0 ] || set -- *.c
 for c in "$@"; do

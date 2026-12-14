@@ -1,0 +1,252 @@
+--- a/dlls/d2d1/d2d1_private.h
++++ b/dlls/d2d1/d2d1_private.h
+@@ -215,6 +215,19 @@
+         };
+         HDC hdc;
+     } target;
++    /* GDI interop for a target whose surface cannot hand out a DC (a DXMT back buffer):
++     * GetDC() gives a memory DC on a DIB copy of the target, ReleaseDC() copies it back. */
++    BOOL gdi_emulation;
++    struct
++    {
++        BOOL active;
++        HDC dc;
++        HGDIOBJ old_bitmap;
++        HBITMAP dib;
++        BYTE *bits;
++        ID3D11Texture2D *staging;
++        unsigned int width, height;
++    } gdi;
+     struct d2d_shape_resources shape_resources[D2D_SHAPE_TYPE_COUNT];
+     ID3D11Buffer *vs_cb;
+     ID3D11PixelShader *ps;
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -21,6 +21,8 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(d2d);
+ 
++static void d2d_gdi_emulation_cleanup(struct d2d_device_context *context);
++
+ #define INITIAL_CLIP_STACK_SIZE 4
+ 
+ static const D2D1_MATRIX_3X2_F identity =
+@@ -451,6 +453,7 @@
+             }
+         }
+         d2d_device_context_leave_state(context);
++        d2d_gdi_emulation_cleanup(context);
+         d2d_glyph_cache_destroy(context);
+         if (context->stream[0].buffer)
+             ID3D11Buffer_Release(context->stream[0].buffer);
+@@ -4038,8 +4041,178 @@
+     TRACE("iface %p.\n", iface);
+ 
+     return IUnknown_Release(render_target->outer_unknown);
++}
++
++/* GDI interop on a target whose surface cannot provide a DC. With DXMT the back buffer of
++ * a GDI-compatible swap chain is not GDI compatible, so d2d_d3d_create_render_target()
++ * creates the target without D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE and sets gdi_emulation.
++ * GetDC() then hands out a memory DC on a DIB that holds a copy of the target, and
++ * ReleaseDC() copies the DIB back into the target, which is what a GDI-compatible surface
++ * does on Windows. Altium Designer's .NET editors draw parts of a sheet this way. */
++static BOOL d2d_gdi_emulation_applies(const struct d2d_device_context *context)
++{
++    const struct d2d_bitmap *bitmap;
++
++    if (!context->gdi_emulation || context->target.type != D2D_TARGET_BITMAP)
++        return FALSE;
++    bitmap = context->target.bitmap;
++    return bitmap->resource && !(bitmap->options & D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE)
++            && (bitmap->format.format == DXGI_FORMAT_B8G8R8A8_UNORM
++            || bitmap->format.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
++}
++
++static void d2d_gdi_emulation_cleanup(struct d2d_device_context *context)
++{
++    if (context->gdi.dc)
++    {
++        SelectObject(context->gdi.dc, context->gdi.old_bitmap);
++        DeleteDC(context->gdi.dc);
++    }
++    if (context->gdi.dib)
++        DeleteObject(context->gdi.dib);
++    if (context->gdi.staging)
++        ID3D11Texture2D_Release(context->gdi.staging);
++    memset(&context->gdi, 0, sizeof(context->gdi));
++}
++
++static HRESULT d2d_gdi_emulation_get_dc(struct d2d_device_context *context, D2D1_DC_INITIALIZE_MODE mode, HDC *dc)
++{
++    struct d2d_bitmap *bitmap = context->target.bitmap;
++    unsigned int width = bitmap->pixel_size.width, height = bitmap->pixel_size.height, y;
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    ID3D11DeviceContext *d3d_context;
++    HRESULT hr;
++
++    if (!width || !height)
++        return D2DERR_TARGET_NOT_GDI_COMPATIBLE;
++
++    /* The DIB and the staging texture are kept while the target keeps its size. */
++    if (context->gdi.width != width || context->gdi.height != height)
++    {
++        D3D11_TEXTURE2D_DESC texture_desc;
++        BITMAPINFO info;
++
++        d2d_gdi_emulation_cleanup(context);
++        memset(&info, 0, sizeof(info));
++        info.bmiHeader.biSize = sizeof(info.bmiHeader);
++        info.bmiHeader.biWidth = width;
++        info.bmiHeader.biHeight = -(LONG)height;   /* top-down, like the texture */
++        info.bmiHeader.biPlanes = 1;
++        info.bmiHeader.biBitCount = 32;
++        info.bmiHeader.biCompression = BI_RGB;
++        if (!(context->gdi.dib = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)&context->gdi.bits, NULL, 0)))
++        {
++            WARN("Failed to create a %ux%u DIB.\n", width, height);
++            return E_OUTOFMEMORY;
++        }
++        texture_desc.Width = width;
++        texture_desc.Height = height;
++        texture_desc.MipLevels = 1;
++        texture_desc.ArraySize = 1;
++        texture_desc.Format = bitmap->format.format;
++        texture_desc.SampleDesc.Count = 1;
++        texture_desc.SampleDesc.Quality = 0;
++        texture_desc.Usage = D3D11_USAGE_STAGING;
++        texture_desc.BindFlags = 0;
++        texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++        texture_desc.MiscFlags = 0;
++        if (FAILED(hr = ID3D11Device1_CreateTexture2D(context->d3d_device, &texture_desc, NULL, &context->gdi.staging)))
++        {
++            WARN("Failed to create a staging texture, hr %#lx.\n", hr);
++            d2d_gdi_emulation_cleanup(context);
++            return hr;
++        }
++        context->gdi.width = width;
++        context->gdi.height = height;
++    }
++
++    if (mode == D2D1_DC_INITIALIZE_MODE_COPY)
++    {
++        ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
++        ID3D11DeviceContext_CopySubresourceRegion(d3d_context, (ID3D11Resource *)context->gdi.staging, 0, 0, 0, 0,
++                bitmap->resource, 0, NULL);
++        hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->gdi.staging, 0, D3D11_MAP_READ, 0, &mapped);
++        if (SUCCEEDED(hr))
++        {
++            for (y = 0; y < height; ++y)
++                memcpy(context->gdi.bits + y * width * 4, (BYTE *)mapped.pData + y * mapped.RowPitch, width * 4);
++            ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->gdi.staging, 0);
++        }
++        ID3D11DeviceContext_Release(d3d_context);
++        if (FAILED(hr))
++        {
++            WARN("Failed to read the target back, hr %#lx.\n", hr);
++            return hr;
++        }
++    }
++    else
++    {
++        memset(context->gdi.bits, 0, width * height * 4);
++    }
++
++    /* A fresh DC each time, so that state the program sets on it does not carry over. */
++    if (!(context->gdi.dc = CreateCompatibleDC(NULL)))
++        return E_FAIL;
++    context->gdi.old_bitmap = SelectObject(context->gdi.dc, context->gdi.dib);
++    context->gdi.active = TRUE;
++    context->target.hdc = context->gdi.dc;
++    *dc = context->gdi.dc;
++    return S_OK;
+ }
+ 
++static HRESULT d2d_gdi_emulation_release_dc(struct d2d_device_context *context, const RECT *update)
++{
++    struct d2d_bitmap *bitmap = context->target.bitmap;
++    unsigned int width = context->gdi.width, height = context->gdi.height, x, y;
++    ID3D11DeviceContext *d3d_context;
++    RECT rect = {0, 0, width, height};
++    D3D11_BOX box;
++    BYTE *row;
++
++    GdiFlush();
++    SelectObject(context->gdi.dc, context->gdi.old_bitmap);
++    DeleteDC(context->gdi.dc);
++    context->gdi.dc = NULL;
++    context->gdi.active = FALSE;
++    context->target.hdc = NULL;
++
++    /* The target may have been replaced or resized while the DC was out. */
++    if (context->target.type != D2D_TARGET_BITMAP || context->target.bitmap != bitmap
++            || bitmap->pixel_size.width != width || bitmap->pixel_size.height != height)
++        return S_OK;
++
++    if (update)
++    {
++        RECT bounds = rect;
++        if (!IntersectRect(&rect, update, &bounds))
++            return S_OK;
++    }
++
++    /* GDI leaves alpha at zero where it draws; when alpha is ignored make it opaque, so
++     * that the presented image does not depend on how alpha is treated. */
++    if (bitmap->format.alphaMode == D2D1_ALPHA_MODE_IGNORE)
++    {
++        for (y = rect.top; y < rect.bottom; ++y)
++        {
++            row = context->gdi.bits + y * width * 4;
++            for (x = rect.left; x < rect.right; ++x)
++                row[x * 4 + 3] = 0xff;
++        }
++    }
++
++    box.left = rect.left;
++    box.top = rect.top;
++    box.right = rect.right;
++    box.bottom = rect.bottom;
++    box.front = 0;
++    box.back = 1;
++    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
++    ID3D11DeviceContext_UpdateSubresource(d3d_context, bitmap->resource, 0, &box,
++            context->gdi.bits + rect.top * width * 4 + rect.left * 4, width * 4, 0);
++    ID3D11DeviceContext_Release(d3d_context);
++    return S_OK;
++}
++
+ static HRESULT d2d_gdi_interop_get_surface(struct d2d_device_context *context, IDXGISurface1 **surface)
+ {
+     ID3D11Resource *resource;
+@@ -4084,6 +4257,9 @@
+     if (render_target->target.hdc)
+         return D2DERR_WRONG_STATE;
+ 
++    if (d2d_gdi_emulation_applies(render_target))
++        return d2d_gdi_emulation_get_dc(render_target, mode, dc);
++
+     if (FAILED(hr = d2d_gdi_interop_get_surface(render_target, &surface)))
+         return hr;
+ 
+@@ -4109,6 +4285,9 @@
+     if (!render_target->target.hdc)
+         return D2DERR_WRONG_STATE;
+ 
++    if (render_target->gdi.active)
++        return d2d_gdi_emulation_release_dc(render_target, update);
++
+     if (FAILED(hr = d2d_gdi_interop_get_surface(render_target, &surface)))
+         return hr;
+ 
+@@ -4895,7 +5074,10 @@
+             if (d2d_get_bitmap_options_for_surface(surface) & D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE)
+                 bitmap_desc.bitmapOptions |= D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE;
+             else
+-                WARN("Surface is not GDI compatible, ignoring D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE.\n");
++            {
++                WARN("Surface is not GDI compatible, GetDC() works on a copy of it.\n");
++                object->gdi_emulation = TRUE;
++            }
+         }
+         bitmap_desc.colorContext = NULL;
+ 

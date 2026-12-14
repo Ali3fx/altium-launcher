@@ -1260,3 +1260,28 @@ Recall's arrangement: a launcher for settings and updates, and Altium as its own
 - **Update checks:** `Updates.swift` reads `releases/latest` from the GitHub API once a day and
   from the app menu; it answers nothing while the repository is private (404).
 - **Licence:** LGPL 2.1 or later for the whole project, like Wine.
+
+## 1.0.1: GDI interop on DXMT targets; multi-board schematic (14 Dec)
+
+- **`D2DERR_TARGET_NOT_GDI_COMPATIBLE` on a new PCB project.** Altium's .NET editors (SharpDX)
+  create their Direct2D target with `D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE` and, for Altium's
+  default sheet template (title block), call `ID2D1GdiInteropRenderTarget::GetDC`. A blank sheet
+  never does. Patch 6 creates the target without GDI support because DXMT's back buffer is never
+  `D3D11_RESOURCE_MISC_GDI_COMPATIBLE`, so `GetDC` failed. **Patch 34**: such targets get
+  `gdi_emulation`; `GetDC` hands out a memory DC on a 32-bit top-down DIB, filled from the target
+  through a staging texture in `D2D1_DC_INITIALIZE_MODE_COPY`; `ReleaseDC` makes alpha opaque
+  (when alpha is ignored) and uploads the DIB, or the update rectangle, with `UpdateSubresource`.
+  DIB and staging texture are kept while the target keeps its size. Cost measured with
+  `probes/d2d_gdi_interop_probe.c` (GetDC/ReleaseDC once per frame): +0.2 ms per frame at
+  320×240 and at 3200×2000. Self-test check "GDI drawing into Direct2D (patch 34)".
+- **Multi-board schematic (.MbsDoc) is slow.** It is `Altium.Designer.SystemDesign.dll`
+  (namespace `Altium.Designer.SdDrawing`), drawn with WPF (`DrawingContext`, `StreamGeometry`,
+  its own `Rendering.Grid`), not Direct2D: `WINE_D2D_STATS` counted no frames from it, while the
+  ordinary schematic ran at ~60 fps with ~1 ms per frame inside d2d1 (400 grid lines: 0.5 ms).
+  WPF renders in software because of the prefix's `DisableHWAcceleration=1`. Without it, WPF's
+  Direct3D 9 path (wined3d, OpenGL) leaves the view **black**, with
+  `GL_INVALID_FRAMEBUFFER_OPERATION` from `glClear`/`glBlitFramebuffer` and presents at < 2 fps.
+  wined3d's Direct3D 9 itself is fast (`probes/d3d9_probe.c`: a 2,000-line grid in 2.8–3.9 ms per
+  frame on GL, 3.4 ms on Vulkan), so the problem is presenting into a child window, not drawing.
+  Open: make WPF's hardware path present into Altium's child windows, or make its software path
+  cheaper.

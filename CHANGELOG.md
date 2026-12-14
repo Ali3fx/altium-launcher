@@ -2,6 +2,20 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+
+- Creating a PCB project with Altium's default sheet template failed with
+  `D2DERR_TARGET_NOT_GDI_COMPATIBLE` (SharpDX.Direct2D1). Altium's .NET editors draw part of the
+  sheet with GDI into a Direct2D target; DXMT's surfaces cannot hand out a GDI device context, so
+  Wine's Direct2D now gives GDI a copy of the target and copies the result back (patch 34).
+
+### Known issues
+
+- The multi-board schematic (.MbsDoc) is slow to pan and zoom. It is drawn with WPF, which renders
+  in software here because WPF's Direct3D 9 path draws nothing inside Altium's windows under Wine.
+
 ## [1.0.0] - 2026-12-09
 
 The first release.
@@ -38,4 +52,5 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.0.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.0

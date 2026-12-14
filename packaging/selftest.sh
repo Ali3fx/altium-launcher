@@ -42,6 +42,7 @@ mkdir -p "$P"; cp "$proj"/probes/*.exe "$P/" 2>/dev/null
 check "Direct3D 11 on Metal (DXMT), level 11"   "feature level b\."     run d3d11_probe.exe
 check "Direct2D into a Direct3D 11 texture"     "CORRECT"               run d2d_on_d3d11_probe.exe
 check "Direct2D on a swap chain (patch 6)"      "all steps passed"      run d2d_swapchain_probe.exe 10 gdi
+check "GDI drawing into Direct2D (patch 34)"    "GDI INTEROP OK"        run d2d_gdi_interop_probe.exe
 check "RSA decryption without padding (patch 5)" "plaintext MATCHES"    run bcrypt_rsa_raw_probe.exe
 check "short network-adapter list (patch 15)"   "^[1-4] adapters"       run adapters_probe.exe
 check "HTTPS through the bundled GnuTLS"        "HTTP 200"              run https_probe.exe

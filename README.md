@@ -73,10 +73,13 @@ Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 | Mac window behaviour | one Dock icon, native title bar and full screen, smooth dragging, tiling (16–22) |
 | Floating panels resize by their edges | patch 25 |
 | Opening projects (File › Open Project) | patch 33 |
+| New projects with Altium's default sheet template | patch 34 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-**Known gaps:** idle CPU use of 30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
+**Known gaps:** the multi-board schematic (.MbsDoc) is slow: it is drawn with WPF, which renders
+in software here because its Direct3D 9 path draws nothing inside Altium's windows. Idle CPU use of
+30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
 DirectComposition), so Altium is set to use its bundled CefSharp browser. The app is not notarised.
 Every finding is written up in [`docs/NOTES.md`](docs/NOTES.md).
 
@@ -153,6 +156,7 @@ runner (Actions › Release build › Run workflow).
 | 31 | `GetAsyncKeyState` no longer runs window procedures (start-up crash right after installing) |
 | 32 | opt-in activation log (`WINE_LOG_ACTIVATION=1`, on in the app; `=2` adds focus, stacks, Mac focus hand-overs) |
 | 33 | destroying a hidden window that holds the focus moves the focus to its parent, as on Windows ("Control 'View…' has no parent window" after File → Open Project) |
+| 34 | GDI drawing into a Direct2D target on DXMT works on a copy of the target (`D2DERR_TARGET_NOT_GDI_COMPATIBLE` on a new project's default sheet) |
 
 ## Contributing
 
