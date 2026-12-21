@@ -3,6 +3,7 @@
 # Expects RES = <app>/Contents/Resources. Everything the app changes lives in DATA.
 WINEROOT="${ALTIUM_WINE_ROOT:-$RES/wine}"
 WINE="$WINEROOT/bin/wine"; WINESERVER="$WINEROOT/bin/wineserver"
+export MVK_CONFIG_LOG_LEVEL="${MVK_CONFIG_LOG_LEVEL:-1}"   # MoltenVK: errors only, not 300 lines per start
 LOADER="$WINEROOT/lib/wine/x86_64-unix/wine"       # Wine's loader; ntdll.so is beside it
 DATA="${ALTIUM_LAUNCHER_HOME:-$HOME/Library/Application Support/Altium Launcher}"
 export WINEPREFIX="$DATA/prefix"                   # the Windows environment (may be a link)
@@ -17,7 +18,7 @@ if [ -z "${ALTIUM_LAUNCHER_LOGS:-}" ] && [ ! -e "$LOGDIR" ] && [ -d "$HOME/Libra
   /bin/mv "$HOME/Library/Logs/Lumen" "$LOGDIR" 2>/dev/null || true
 fi
 MARKER="$WINEPREFIX/.altium-on-mac"                # written once our settings are applied
-CONFIG_VERSION=1
+CONFIG_VERSION=2                                   # 2: WPF on the GPU, no crash dialog
 # The separate "Altium Designer" app Altium Launcher makes (engine.sh app): its own name and icon in
 # the Dock, while Wine and the data stay Altium Launcher's. ALTIUM_LAUNCHER_APPS_DIR overrides the folder.
 ALTIUM_APP_ID="io.github.ali3fx.altium-launcher.altium"
@@ -29,7 +30,10 @@ altium_app_dir() {
 }
 ALTIUM_APP="$(altium_app_dir)/Altium Designer.app"
 # Checksum of Altium Launcher's loader; the app records it, because signing changes the app's copy.
-loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk '{print $1 "-" $2}'; }
+# The number after it is the layout of the Altium Designer app: raising it remakes older ones
+# (2: document types, so Altium's files open from the Finder).
+ALTIUM_APP_FORMAT=2
+loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk -v f="$ALTIUM_APP_FORMAT" '{print $1 "-" $2 "-" f}'; }
 # Is the app at $1 made from this Altium Launcher's Wine?
 altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/launcher-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
 # How a running Altium shows up in the process list (Wine sets the Windows path as title).

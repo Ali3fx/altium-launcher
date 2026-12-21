@@ -1,0 +1,110 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -612,7 +612,13 @@
+             else
+                 title = WineLocalizedString(STRING_MENU_ITEM_QUIT);
+             item = [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
+-            [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
++            /* Command-Q as in other Mac apps when quitting closes the program's windows, as
++               their close buttons would (WINE_MAC_QUIT_CLOSES_WINDOWS); else Command-Option-Q,
++               because quitting ends the program like the end of a Windows session. */
++            if (getenv("WINE_MAC_QUIT_CLOSES_WINDOWS") && atoi(getenv("WINE_MAC_QUIT_CLOSES_WINDOWS")))
++                [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
++            else
++                [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+             item = [[[NSMenuItem alloc] init] autorelease];
+             [item setTitle:WineLocalizedString(STRING_MENU_WINE)];
+             [item setSubmenu:submenu];
+--- a/dlls/winemac.drv/dllmain.c
++++ b/dlls/winemac.drv/dllmain.c
+@@ -187,6 +187,51 @@
+ }
+ 
+ 
++/* With WINE_MAC_QUIT_CLOSES_WINDOWS, quitting from the Mac closes the program's main windows
++ * (visible, without an owner, not tool windows) as a click on their close buttons would, and
++ * the program ends by itself. A program that ends a Windows session gets WM_ENDSESSION and is
++ * then terminated, which skips its own shutdown: Altium Designer then did not return its
++ * licence lease. While a main window is disabled (a modal dialog is open) nothing is closed,
++ * as a Mac app does not quit with a sheet open. Returns FALSE when the program has no main
++ * window, so the usual end of session follows. */
++static BOOL CALLBACK find_main_windows(HWND hwnd, LPARAM lp)
++{
++    struct quit_info *qi = (struct quit_info*)lp;
++    DWORD pid;
++
++    NtUserGetWindowThread(hwnd, &pid);
++    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) ||
++        (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
++        return TRUE;
++    if (qi->count < qi->capacity) qi->wins[qi->count++] = hwnd;
++    return TRUE;
++}
++
++static BOOL close_main_windows(void)
++{
++    HWND wins[16];
++    struct quit_info qi = { .wins = wins, .capacity = ARRAY_SIZE(wins) };
++    UINT i;
++
++    EnumWindows(find_main_windows, (LPARAM)&qi);
++    if (!qi.count) return FALSE;
++    for (i = 0; i < qi.count; i++)
++        if (!IsWindowEnabled(wins[i]))
++        {
++            TRACE("main window %p is disabled; not quitting\n", wins[i]);
++            MessageBeep(0);
++            quit_reply(FALSE);
++            return TRUE;
++        }
++    for (i = 0; i < qi.count; i++)
++    {
++        TRACE("closing main window %p\n", wins[i]);
++        PostMessageW(wins[i], WM_CLOSE, 0, 0);
++    }
++    quit_reply(FALSE);   /* the program ends by itself, or not if the user cancels */
++    return TRUE;
++}
++
+ /***********************************************************************
+  *              macdrv_app_quit_request
+  */
+@@ -195,6 +240,12 @@
+     struct app_quit_request_params *params = arg;
+     struct quit_info *qi;
+     UINT i;
++
++    if (params->flags & MACDRV_QUIT_CLOSE_WINDOWS)
++    {
++        if (close_main_windows()) return STATUS_SUCCESS;
++        params->flags &= ~MACDRV_QUIT_CLOSE_WINDOWS;
++    }
+ 
+     qi = HeapAlloc(GetProcessHeap(), 0, sizeof(*qi));
+     if (!qi)
+--- a/dlls/winemac.drv/unixlib.h
++++ b/dlls/winemac.drv/unixlib.h
+@@ -63,6 +63,7 @@
+ };
+ 
+ /* macdrv_app_quit_request params */
++#define MACDRV_QUIT_CLOSE_WINDOWS 0x00000100  /* close the main windows instead of ending the session */
+ struct app_quit_request_params
+ {
+     struct dispatch_callback_params dispatch;
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -2492,6 +2492,13 @@
+ 
+     if (event->app_quit_requested.reason == QUIT_REASON_LOGOUT)
+         params.flags = ENDSESSION_LOGOFF;
++    else if (event->app_quit_requested.reason == QUIT_REASON_NONE)
++    {
++        /* The user quit the program from the Mac (Command-Q, the app menu, the Dock), not
++           a log-out or shut-down. */
++        const char *close = getenv("WINE_MAC_QUIT_CLOSES_WINDOWS");
++        if (close && atoi(close)) params.flags = MACDRV_QUIT_CLOSE_WINDOWS;
++    }
+ 
+     KeUserDispatchCallback(&params.dispatch, sizeof(params), &ret_ptr, &ret_len);
+ }

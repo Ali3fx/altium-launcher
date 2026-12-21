@@ -1,0 +1,352 @@
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -495,6 +495,15 @@
+     dispatch_semaphore_t semaphore = NULL;
+     __block BOOL finished;
+ 
++    /* On the main thread the block is queued for the main thread itself, which then waits
++     * for it forever. macdrv_update_opengl_context() does this when a view brings in a
++     * pending OpenGL context ([WineContentView viewWillDraw]), and Altium Designer hung. */
++    if ([NSThread isMainThread])
++    {
++        block();
++        return;
++    }
++
+     if (!queue)
+     {
+         semaphore = dispatch_semaphore_create(0);
+--- a/dlls/winemac.drv/cocoa_opengl.h
++++ b/dlls/winemac.drv/cocoa_opengl.h
+@@ -26,11 +26,15 @@
+     NSView* latentView;
+     BOOL needsUpdate;
+     BOOL needsReattach;
++    BOOL lostFrames;
++    void* hwnd;
+ 
+     GLint backing_size[2];
+ }
+ 
+ @property BOOL needsUpdate;
+ @property BOOL needsReattach;
++@property BOOL lostFrames;  /* a frame was presented while the context had no view to draw to */
++@property void* hwnd;       /* the window it draws to */
+ 
+ @end
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -25,6 +25,7 @@
+ #include "macdrv_cocoa.h"
+ #include "cocoa_app.h"
+ #include "cocoa_event.h"
++#import "cocoa_window.h"
+ 
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
+@@ -41,7 +42,7 @@
+ 
+ @implementation WineOpenGLContext
+ @dynamic view;
+-@synthesize latentView, needsUpdate, needsReattach;
++@synthesize latentView, needsUpdate, needsReattach, lostFrames, hwnd;
+ 
+     - (void) dealloc
+     {
+@@ -192,6 +193,27 @@
+ 
+ @end
+ 
++
++/* Frames a program presents while its context still waits for its view (the view was not
++ * on screen yet, as when a window or tab is being shown) are lost. A program that then
++ * presents only what changed (WPF) leaves the rest of the window black: Altium Designer's
++ * multi-board schematic and ActiveBOM. Once the context has its view, ask for the window
++ * to be repainted in full. */
++static void report_lost_frames(WineOpenGLContext *context)
++{
++    WineWindow *window;
++    macdrv_event *event;
++
++    if (!context.lostFrames || !context.hwnd || context.latentView) return;
++    window = (WineWindow*)[[context view] window];
++    if (![window isKindOfClass:[WineWindow class]]) return;
++
++    context.lostFrames = FALSE;
++    event = macdrv_create_event(OPENGL_FRAMES_LOST, window);
++    event->opengl_frames_lost.hwnd = context.hwnd;
++    [[window queue] postEvent:event];
++    macdrv_release_event(event);
++}
+ 
+ /***********************************************************************
+  *              macdrv_create_opengl_context
+@@ -261,6 +283,7 @@
+                 [context setView:view];
+                 [context setLatentView:nil];
+                 [context resetSurfaceIfBackingSizeChanged];
++                report_lost_frames(context);
+             }
+             else
+             {
+@@ -310,6 +333,7 @@
+             context.latentView = nil;
+ 
+             [context resetSurfaceIfBackingSizeChanged];
++            report_lost_frames(context);
+         }
+         else
+         {
+@@ -318,6 +342,10 @@
+                 NSView* view = [[context.view retain] autorelease];
+                 [context clearDrawableLeavingSurfaceOnScreen];
+                 context.view = view;
++                /* The view was hidden: what was drawn to it then, and the frame being
++                 * presented now, do not show. */
++                context.lostFrames = TRUE;
++                report_lost_frames(context);
+             }
+             else OnMainThread(^{
+                 [context update];
+@@ -341,6 +369,24 @@
+     WineOpenGLContext *context = (WineOpenGLContext*)c;
+ 
+     macdrv_update_opengl_context(c);
++    if (context.latentView)
++        context.lostFrames = TRUE;
+     [context flushBuffer];
+ }
+ }
++
++/***********************************************************************
++ *              macdrv_set_opengl_context_hwnd
++ *
++ * Tells the context which window it draws to, for report_lost_frames().
++ */
++void macdrv_set_opengl_context_hwnd(macdrv_opengl_context c, void *hwnd)
++{
++    WineOpenGLContext *context = (WineOpenGLContext*)c;
++
++    if (context.hwnd != hwnd)
++    {
++        context.hwnd = hwnd;
++        context.lostFrames = FALSE;
++    }
++}
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -615,6 +615,32 @@
+         return !!shapeImage;
+     }
+ 
++    /* Contexts added while the view could not show them (hidden, or not in a window yet)
++       wait in pendingGlContexts, and only -viewWillDraw used to attach them. A view that
++       is shown later does not necessarily draw again, so its context never got a
++       drawable: a WPF view created inside a hidden tab (Altium Designer's multi-board
++       schematic) stayed black, with GL_INVALID_FRAMEBUFFER_OPERATION from every clear
++       and blit to the window. Attach them as soon as the view can show them. */
++    - (void) attachPendingGLContexts
++    {
++        if (![pendingGlContexts count])
++            return;
++        if ([[self window] windowNumber] <= 0 || [self isHiddenOrHasHiddenAncestor] ||
++            NSIsEmptyRect([self visibleRect]))
++        {
++            [self setNeedsDisplay:YES];
++            return;
++        }
++
++        for (WineOpenGLContext* context in pendingGlContexts)
++        {
++            context.needsUpdate = TRUE;
++            macdrv_update_opengl_context((macdrv_opengl_context)context);
++        }
++        [glContexts addObjectsFromArray:pendingGlContexts];
++        [pendingGlContexts removeAllObjects];
++    }
++
+     - (void) viewWillDraw
+     {
+         [super viewWillDraw];
+@@ -809,6 +835,7 @@
+     {
+         [super viewDidUnhide];
+         [self updateGLContexts:YES];
++        [self attachPendingGLContexts];
+         [self invalidateHasGLDescendant];
+     }
+ 
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -35,6 +35,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(event);
+ WINE_DECLARE_DEBUG_CHANNEL(imm);
++WINE_DECLARE_DEBUG_CHANNEL(glframes);
+ 
+ pthread_mutex_t ime_composition_rect_mutex = PTHREAD_MUTEX_INITIALIZER;
+ CGRect ime_composition_rect;
+@@ -59,6 +60,7 @@
+         "MOUSE_MOVED_RELATIVE",
+         "MOUSE_MOVED_ABSOLUTE",
+         "MOUSE_SCROLL",
++        "OPENGL_FRAMES_LOST",
+         "QUERY_EVENT",
+         "QUERY_EVENT_NO_PREEMPT_WAIT",
+         "REASSERT_WINDOW_POSITION",
+@@ -128,6 +130,7 @@
+         event_mask |= event_mask_for_type(DISPLAYS_CHANGED);
+         event_mask |= event_mask_for_type(IM_SET_TEXT);
+         event_mask |= event_mask_for_type(LOST_PASTEBOARD_OWNERSHIP);
++        event_mask |= event_mask_for_type(OPENGL_FRAMES_LOST);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_BUTTON);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_MOVE);
+         event_mask |= event_mask_for_type(WINDOW_DID_UNMINIMIZE);
+@@ -415,6 +418,10 @@
+     case IM_SET_TEXT:
+         macdrv_im_set_text(event);
+         break;
++    case OPENGL_FRAMES_LOST:
++        TRACE_(glframes)("hwnd %p: OpenGL frames were lost, repainting\n", event->opengl_frames_lost.hwnd);
++        NtUserRedrawWindow(event->opengl_frames_lost.hwnd, NULL, 0, RDW_INVALIDATE | RDW_ALLCHILDREN);
++        break;
+     case KEY_PRESS:
+     case KEY_RELEASE:
+         macdrv_key_event(hwnd, event);
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -216,6 +216,7 @@
+ 
+ extern struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd);
+ extern struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd);
++extern BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
+ extern void release_win_data(struct macdrv_win_data *data);
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -306,6 +306,7 @@
+     MOUSE_MOVED_RELATIVE,
+     MOUSE_MOVED_ABSOLUTE,
+     MOUSE_SCROLL,
++    OPENGL_FRAMES_LOST,
+     QUERY_EVENT,
+     QUERY_EVENT_NO_PREEMPT_WAIT,
+     REASSERT_WINDOW_POSITION,
+@@ -353,6 +354,9 @@
+         struct {
+             bool activating;
+         }                                           displays_changed;
++        struct {
++            void           *hwnd;
++        }                                           opengl_frames_lost;
+         /* CrossOver Hack 10912: Mac Edit menu */
+         struct {
+             int             command;
+@@ -597,6 +601,7 @@
+ extern void macdrv_make_context_current(macdrv_opengl_context c, macdrv_view v, CGRect r);
+ extern void macdrv_update_opengl_context(macdrv_opengl_context c);
+ extern void macdrv_flush_opengl_context(macdrv_opengl_context c);
++extern void macdrv_set_opengl_context_hwnd(macdrv_opengl_context c, void *hwnd);
+ 
+ 
+ /* systray / status item */
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -71,6 +71,7 @@
+     macdrv_view             read_view;
+     CGLPBufferObj           read_pbuffer;
+     int                     swap_interval;
++    struct client_surface  *draw_client;    /* the surface whose view it draws to, referenced */
+ };
+ 
+ struct gl_drawable
+@@ -2284,6 +2285,13 @@
+     context->read_hwnd = context->draw_hwnd = NULL;
+     context->read_view = context->draw_view = NULL;
+     context->read_pbuffer = context->draw_pbuffer = NULL;
++
++    if (draw->base.client != context->draw_client)
++    {
++        if (draw->base.client) client_surface_add_ref(draw->base.client);
++        if (context->draw_client) client_surface_release(context->draw_client);
++        context->draw_client = draw->base.client;
++    }
+ 
+     if (draw->base.client)
+     {
+@@ -2310,6 +2318,8 @@
+         }
+     }
+ 
++    if (context->draw_hwnd) macdrv_set_opengl_context_hwnd(context->context, context->draw_hwnd);
++
+     TRACE("making context current with draw_view %p draw_pbuffer %p read_view %p read_pbuffer %p format %u\n",
+           context->draw_view, context->draw_pbuffer, context->read_view, context->read_pbuffer, context->format);
+ 
+@@ -2843,6 +2853,7 @@
+ 
+     TRACE("deleting context %p/%p/%p\n", context, context->context, context->cglcontext);
+ 
++    if (context->draw_client) client_surface_release(context->draw_client);
+     macdrv_dispose_opengl_context(context->context);
+     free(context);
+     return TRUE;
+@@ -2871,6 +2882,34 @@
+           (context ? context->cglcontext : NULL));
+ 
+     macdrv_flush_opengl_context(context->context);
++
++    /* A window can have several OpenGL surfaces, one per device context that got a pixel
++     * format, each with its own Mac view, and only one view is shown: the newest one.
++     * wined3d keeps drawing through the context it made first, so when a program creates
++     * its swap chain again (WPF does while its window is hidden, as in a tab that is not
++     * in front) the view that was shown was not the one being drawn to, and the window
++     * stayed black: Altium Designer's multi-board schematic and ActiveBOM. Show the view
++     * the context draws to, which need not be the one of the surface presented: the
++     * context keeps the drawable it was made current with. The frame that brings the
++     * view forward may have been drawn while its context had no drawable yet and be lost,
++     * and a program that redraws only what changed (WPF) would leave the rest black, so
++     * have the window repainted in full. */
++    {
++        struct client_surface *client = context->draw_client ? context->draw_client : base->client;
++
++        if (client && !macdrv_client_surface_is_shown(impl_from_client_surface(client)))
++        {
++            HWND hwnd = client->hwnd;
++
++            client_surface_present(client);
++            if (hwnd && NtUserIsWindowVisible(hwnd))
++            {
++                TRACE("hwnd %p: now showing the view of %p, repainting\n", hwnd, client);
++                /* Invalidate only: erasing as well, from this thread, hung WPF. */
++                NtUserRedrawWindow(hwnd, NULL, 0, RDW_INVALIDATE);
++            }
++        }
++    }
+     return TRUE;
+ }
+ 
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1507,6 +1507,20 @@
+ struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd)
+ {
+     return client_surface_create_internal(hwnd, FALSE);
++}
++
++/* Whether the surface's view is the one its window shows. */
++BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface)
++{
++    struct macdrv_win_data *data;
++    BOOL ret = FALSE;
++
++    if ((data = get_win_data(surface->client.hwnd)))
++    {
++        ret = data->client_view == surface->cocoa_view;
++        release_win_data(data);
++    }
++    return ret;
+ }
+ 
+ /* For Direct3D-on-Metal swap chains, which report every present. */

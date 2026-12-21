@@ -1,0 +1,59 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -302,9 +302,10 @@
+         }
+     }
+ 
+-    /* "key <Mac key code> <modifiers>": press and release one key in the key window;
+-       modifiers 1 = control, 2 = shift, 4 = option, 8 = command (pressed around it). */
+-    - (void) testKey:(int)code modifiers:(int)mods
++    /* "key <Mac key code> <modifiers> [<characters>]": press and release one key in the key
++       window; modifiers 1 = control, 2 = shift, 4 = option, 8 = command (pressed around it).
++       The characters are what the key types ("q" for key 12); menu shortcuts need them. */
++    - (void) testKey:(int)code modifiers:(int)mods characters:(NSString*)chars
+     {
+         static const struct { int bit; unsigned short code; NSEventModifierFlags flag; } modifier_keys[] = {
+             { 1, 59, NSEventModifierFlagControl }, { 2, 56, NSEventModifierFlagShift },
+@@ -319,7 +320,9 @@
+ 
+ #define TEST_KEY_EVENT(type_, code_, flags_) \
+         [NSEvent keyEventWithType:type_ location:NSZeroPoint modifierFlags:flags_ timestamp:now \
+-                     windowNumber:number context:nil characters:@"" charactersIgnoringModifiers:@"" \
++                     windowNumber:number context:nil \
++                       characters:(type_ == NSEventTypeFlagsChanged ? @"" : chars) \
++      charactersIgnoringModifiers:(type_ == NSEventTypeFlagsChanged ? @"" : chars) \
+                         isARepeat:NO keyCode:code_]
+ 
+         for (i = 0; i < sizeof(modifier_keys) / sizeof(modifier_keys[0]); i++)
+@@ -328,7 +331,11 @@
+                 flags |= modifier_keys[i].flag;
+                 if ((event = TEST_KEY_EVENT(NSEventTypeFlagsChanged, modifier_keys[i].code, flags))) [NSApp sendEvent:event];
+             }
+-        if ((event = TEST_KEY_EVENT(NSEventTypeKeyDown, code, flags))) [NSApp sendEvent:event];
++        /* AppKit offers a real Command-key press to the menus first; an event made here
++           does not get that, so do it for it. */
++        if ((event = TEST_KEY_EVENT(NSEventTypeKeyDown, code, flags)) &&
++            !((flags & NSEventModifierFlagCommand) && [[NSApp mainMenu] performKeyEquivalent:event]))
++            [NSApp sendEvent:event];
+         if ((event = TEST_KEY_EVENT(NSEventTypeKeyUp, code, flags))) [NSApp sendEvent:event];
+         for (i = 0; i < sizeof(modifier_keys) / sizeof(modifier_keys[0]); i++)
+             if (mods & modifier_keys[i].bit)
+@@ -352,7 +359,8 @@
+         }
+         if ([kind isEqualToString:@"key"])
+         {
+-            [self testKey:[[step objectAtIndex:2] intValue] modifiers:[[step objectAtIndex:3] intValue]];
++            [self testKey:[[step objectAtIndex:2] intValue] modifiers:[[step objectAtIndex:3] intValue]
++               characters:[step count] > 4 ? [step objectAtIndex:4] : @""];
+             return;
+         }
+         [self testMouseEvent:step];
+@@ -452,7 +460,7 @@
+         {
+             NSArray* step = [[line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
+                                 componentsSeparatedByString:@" "];
+-            if ([step count] != 4) continue;
++            if ([step count] != 4 && !([step count] == 5 && [[step objectAtIndex:1] isEqualToString:@"key"])) continue;
+             when += [[step objectAtIndex:0] doubleValue] / 1000;
+             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(when * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                 [self testMouseStep:step];

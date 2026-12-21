@@ -51,6 +51,10 @@ display_settings() {   # scale 1|2
 }
 
 # Everything Altium needs that a plain Wine environment does not have. Safe to repeat.
+#   WPF (the multi-board schematic, ActiveBOM) draws with Direct3D 9 on OpenGL; Altium's
+#   OpenGL views are see-through where nothing was drawn, as on Windows (patches 35, 36).
+#   No Wine crash dialog: the launcher shows a Mac alert with the log instead.
+#   Raise CONFIG_VERSION in common.sh when this changes, so existing environments get it.
 apply_settings() {
   reg_import 'REGEDIT4
 
@@ -58,10 +62,16 @@ apply_settings() {
 "Version"="win10"
 
 [HKEY_CURRENT_USER\Software\Microsoft\Avalon.Graphics]
-"DisableHWAcceleration"=dword:00000001
+"DisableHWAcceleration"=dword:00000000
+
+[HKEY_CURRENT_USER\Software\Wine\AppDefaults\X2.EXE\Mac Driver]
+"OpenGLSurfaceMode"="transparent"
 
 [HKEY_CURRENT_USER\Software\Wine\Direct3D]
 "renderer"="gl"
+
+[HKEY_CURRENT_USER\Software\Wine\WineDbg]
+"ShowCrashDialog"=dword:00000000
 ' || return 1
   # DXMT (Direct3D 11 on Metal): Wine only finds winemetal.dll inside the environment.
   /bin/cp "$WINEROOT/lib/wine/x86_64-windows/winemetal.dll" "$WINEPREFIX/drive_c/windows/system32/" || return 1
@@ -162,6 +172,41 @@ altium_app_state() {   # none | current | stale | foreign
   else echo stale; fi
 }
 
+# File types Altium's installer registered in the environment (classes "Altium…"), less
+# extensions other programs use too, which the Finder should not send to Altium.
+altium_extensions() {
+  /usr/bin/awk '
+    /^\[Software\\\\Classes\\\\\.[A-Za-z0-9_]+\]/ { ext = $1; sub(/^\[Software\\\\Classes\\\\\./, "", ext); sub(/\]$/, "", ext); next }
+    /^\[/ { ext = "" }
+    ext != "" && /^@="Altium/ { print ext; ext = "" }' "$WINEPREFIX/system.reg" 2>/dev/null |
+    /usr/bin/sort -uf | /usr/bin/grep -v -i -x -E 'bas|cam|dot|drr|lib|net|sch|sdf|tcl'
+}
+
+# Info.plist entries that let the Finder open Altium's files with the Altium Designer app
+# (winemac hands them to "wine start /unix", patch 40).
+document_types() {
+  local ext types="" decls=""
+  for ext in $(altium_extensions); do
+    types="$types<string>com.altium.$(echo "$ext" | /usr/bin/tr '[:upper:]' '[:lower:]')</string>"
+    decls="$decls
+        <dict><key>UTTypeIdentifier</key><string>com.altium.$(echo "$ext" | /usr/bin/tr '[:upper:]' '[:lower:]')</string>
+            <key>UTTypeDescription</key><string>Altium $ext file</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>$ext</string></array></dict></dict>"
+  done
+  [ -n "$types" ] || return 0
+  cat <<PLIST
+    <key>UTImportedTypeDeclarations</key><array>$decls
+    </array>
+    <key>CFBundleDocumentTypes</key><array>
+        <dict><key>CFBundleTypeName</key><string>Altium Designer file</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Default</string>
+            <key>LSItemContentTypes</key><array>$types</array></dict>
+    </array>
+PLIST
+}
+
 do_app() {
   local state tmp app x2 version
   state="$(altium_app_state)"
@@ -209,10 +254,12 @@ SCRIPT
     <key>NSHighResolutionCapable</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+$(document_types)
     <key>NSHumanReadableCopyright</key><string>Started by Altium Launcher. Altium Designer is Altium's software, installed with your own account; Altium Launcher is not made or supported by Altium.</string>
 </dict>
 </plist>
 PLIST
+  /usr/bin/plutil -lint "$app/Contents/Info.plist" >/dev/null || die "The Altium Designer app's Info.plist is malformed"
   /usr/bin/codesign --force --sign - "$app/Contents/MacOS/wine" 2>/dev/null
   /usr/bin/codesign --force --sign - "$app" 2>/dev/null || echo "note: could not sign the app (it still runs on this Mac)"
   if [ -d "$ALTIUM_APP" ]; then

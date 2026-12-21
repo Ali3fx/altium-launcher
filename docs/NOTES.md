@@ -1285,3 +1285,80 @@ Recall's arrangement: a launcher for settings and updates, and Altium as its own
   frame on GL, 3.4 ms on Vulkan), so the problem is presenting into a child window, not drawing.
   Open: make WPF's hardware path present into Altium's child windows, or make its software path
   cheaper.
+
+## 1.1.0: WPF on the GPU, arcs, Finder documents, polish (15–21 Dec)
+
+**Multi-board schematic and ActiveBOM (WPF).** With `DisableHWAcceleration=0` WPF draws with
+Direct3D 9 → wined3d → OpenGL into a child window. Three problems, in order:
+- *Black view* (patch 35, winemac): contexts added while a view was hidden waited in
+  `pendingGlContexts` until `-viewWillDraw`, which a view shown later need not get: attached when
+  the view is unhidden. A window can have several OpenGL surfaces (one per DC with a pixel format)
+  and only the newest view is shown, while wined3d keeps drawing through its first context: at swap
+  time the view the context draws to is brought forward (`client_surface_present`) and the window
+  repainted. Frames presented while a context had no drawable are lost; WPF redraws only what
+  changed, so a lost frame left the rest black: `OPENGL_FRAMES_LOST` asks for a full repaint.
+  `OnMainThread` from the main thread itself waited for itself (Altium hung): it now runs inline.
+- *Black around what changed* (patch 36, wined3d): Apple's OpenGL (on Metal) clears the **whole**
+  framebuffer for a scissored `glClear` — seen for the first clear after the context's drawable
+  changed — unless a read from the framebuffer came first and the scissor box does not start at the
+  origin. Not reproducible in standalone CGL/NSOpenGLContext programs (blits, setView,
+  clearDrawable, backing size, layers, opacity, hidden views: all fine). Partial clears now read
+  one pixel back and clear one pixel inside the box first; full clears are unchanged. Cost: ~57 fps
+  instead of ~58 full-screen in `probes/wpf/wpftest.exe fps big`.
+- *Opaque surface*: Altium needs `HKCU\Software\Wine\AppDefaults\X2.EXE\Mac Driver`
+  `OpenGLSurfaceMode=transparent` (set by `engine.sh`); with the default opaque mode the
+  ElementHost test (`wpftest.exe auto 4 eh`) is 100 % black, with transparent it is correct.
+- The Vulkan renderer avoids the black but WPF then never presents and falls back to software
+  (~17 fps). Not used.
+
+**Arcs** (patch 37): `d2d_geometry_sink_AddArc` was a stub adding a line; now SVG endpoint
+parameterisation to at most four cubic Béziers (`probes/d2d_arc_probe.c`, self-test).
+**Icon** (patch 38): `ExtractAssociatedIconW` returned NULL for a file without a program icon;
+.NET's `Icon.ExtractAssociatedIcon` threw and Altium's VaultExplorer `CommonImagesManager` showed an
+error at every start (`probes/assoc_icon_probe.c`, self-test).
+
+**Finder documents** (patch 40). The Altium Designer app's executable is a shell script that
+`exec`s Wine's loader, so the running Altium *is* that app and receives the Finder's open-document
+events. `-[WineApplicationController application:openURLs:]` (only when `WINE_MAC_OPEN_WITH` names
+`bin/wine`, set by `launcher.sh`) runs `wine start /unix <file>` per document; the environment's
+association (`X2.exe "%1"`, registered by Altium's installer in HKLM — this Wine's ShellExecute
+ignored an HKCU-only association in a test) passes it on. Documents wait until a visible WineWindow
+with a title bar (or covering 60 % of the screen) exists, plus 3 s, at most 2 minutes, because a
+second X2.exe started while the first is still loading could not hand the file over. Tested with a
+probe app and notepad (launch with a document: opened ~6 s after start; running: ~0.5 s). The app
+declares the types as imported UTIs `com.altium.<ext>`, read from the environment's
+`Software\Classes\.<ext>` = `Altium…` entries, without generic extensions (`.lib`, `.net`, `.dot`,
+`.bas`, `.tcl`, `.sch`, `.cam`, `.sdf`, `.drr`). `ALTIUM_APP_FORMAT=2` in `common.sh` remakes older apps.
+**Not yet tested with Altium itself.**
+
+**Crash alert.** `ShowCrashDialog=0`; `support/watcher.sh` (was inline in `launcher.sh`) stops the
+environment after Altium exits and, if the start's log has an `Unhandled exception:` block whose
+module list contains `x2`, shows a Mac alert with "Show Log". Checked against a crashing `X2.exe`.
+
+**Measured, nothing to gain:** `launcher.sh` up to the `exec` < 0.1 s; a cold Wine start
+(`cmd /c exit`) 1.1 s vs 0.8 s warm, so keeping `wineserver` alive between starts (Wineskin's
+`-p`) would save under a second. Start-up is Altium's own code (see 7 Dec).
+
+**From other projects** (Whisky, Wineskin, XIV on Mac, Heroic, NotProton): adopted — MoltenVK log
+level (`MVK_CONFIG_LOG_LEVEL=1`: 300 lines less per start), open-document handling (Wineskin does it
+in an Objective-C launcher), move-to-Applications (Whisky/LetsMove; strips quarantine on the copy,
+as dragging in the Finder would), Wine crash dialog replaced. Already in place — Retina mode and
+`LogPixels`, App Nap off (winemac holds an activity), one `regedit` import per settings change.
+Not adopted — prefix templates (set-up is a one-off), `ngen` (Altium runs on its own .NET), Sparkle
+(needs Developer ID signing to be worth it). Open: **msync** (`WINEMSYNC=1`, CrossOver's Mach
+semaphore sync, compiled in): works with the probes, same CPU in a vsync-bound WPF test; needs an
+A/B start-up and idle-CPU run with Altium before it is turned on.
+
+**Quitting** (patch 41). winemac's Quit item was ⌘⌥Q and quitting (menu, Dock, ⌘⌥Q) sent
+`WM_QUERYENDSESSION`/`WM_ENDSESSION` to every window and then `TerminateProcess`: Delphi's
+CloseQuery may ask about unsaved changes, but Altium's own shutdown (licence lease return,
+patch 15's reason) never runs. With `WINE_MAC_QUIT_CLOSES_WINDOWS=1` (set by `launcher.sh`) the
+item is ⌘Q, and a quit that is not a log-out or shut-down posts `WM_CLOSE` to the process's
+visible unowned non-tool windows and tells Cocoa not to terminate; the program ends itself. If one
+of them is disabled (modal dialog open) it beeps and does nothing. No main window: the usual end of
+session. `probes/quit_probe.c` checks it (main window gets `WM_CLOSE`, its owned panel does not);
+the self-test sends ⌘Q through the test aid as `100 key 12 8 q`. That needed patch 42: the aid's
+key events had no characters (menus match on them) and skipped the menus, which AppKit only offers
+a Command key to from a real key press; a fifth field now gives the characters and a Command key
+goes to `-[NSMenu performKeyEquivalent:]` first. Checked: ⌘Q with the setting → `QUIT BY WM_CLOSE`,
+panel untouched; without it ⌘Q does nothing and ⌘⌥Q still ends the session as before.

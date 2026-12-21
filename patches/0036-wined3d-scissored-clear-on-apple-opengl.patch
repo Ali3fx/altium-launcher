@@ -1,0 +1,87 @@
+--- a/dlls/wined3d/texture_gl.c
++++ b/dlls/wined3d/texture_gl.c
+@@ -89,6 +89,40 @@
+         return false;
+ 
+     return true;
++}
++
++/* Apple's OpenGL (on Metal) can clear the whole framebuffer for a scissored glClear(): seen
++ * for the first clear after the context's window drawable changed, unless a read from the
++ * framebuffer came first and the scissor box did not start at the origin. WPF clears and
++ * redraws only what changed, so Altium Designer's multi-board schematic turned black around
++ * it. A partial clear therefore reads back one pixel and starts with a one-pixel clear inside
++ * the box, away from the origin; full clears are left alone. */
++static void ffp_blitter_scissored_clear(const struct wined3d_gl_info *gl_info, GLbitfield mask,
++        GLint x, GLint y, GLsizei width, GLsizei height, unsigned int target_width, unsigned int target_height)
++{
++    if ((x || y || (unsigned int)width < target_width || (unsigned int)height < target_height)
++            && width > 0 && height > 0 && (width > 1 || height > 1 || x || y))
++    {
++        GLint px = x + (width > 1), py = y + (height > 1);
++        DWORD pixel;
++
++        if (mask & GL_COLOR_BUFFER_BIT)
++        {
++            GLint pack_buffer = 0;
++
++            if (gl_info->supported[ARB_PIXEL_BUFFER_OBJECT])
++            {
++                gl_info->gl_ops.gl.p_glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
++                if (pack_buffer) GL_EXTCALL(glBindBuffer(GL_PIXEL_PACK_BUFFER, 0));
++            }
++            gl_info->gl_ops.gl.p_glReadPixels(px, py, 1, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, &pixel);
++            if (pack_buffer) GL_EXTCALL(glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer));
++        }
++        gl_info->gl_ops.gl.p_glScissor(px, py, 1, 1);
++        gl_info->gl_ops.gl.p_glClear(mask);
++    }
++    gl_info->gl_ops.gl.p_glScissor(x, y, width, height);
++    gl_info->gl_ops.gl.p_glClear(mask);
+ }
+ 
+ static void ffp_blitter_clear_rendertargets(struct wined3d_device *device, unsigned int rt_count,
+@@ -257,16 +291,11 @@
+     if (!rect_count)
+     {
+         if (render_offscreen)
+-        {
+-            gl_info->gl_ops.gl.p_glScissor(draw_rect->left, draw_rect->top,
+-                    draw_rect->right - draw_rect->left, draw_rect->bottom - draw_rect->top);
+-        }
++            ffp_blitter_scissored_clear(gl_info, clear_mask, draw_rect->left, draw_rect->top,
++                    draw_rect->right - draw_rect->left, draw_rect->bottom - draw_rect->top, drawable_width, drawable_height);
+         else
+-        {
+-            gl_info->gl_ops.gl.p_glScissor(draw_rect->left, drawable_height - draw_rect->bottom,
+-                        draw_rect->right - draw_rect->left, draw_rect->bottom - draw_rect->top);
+-        }
+-        gl_info->gl_ops.gl.p_glClear(clear_mask);
++            ffp_blitter_scissored_clear(gl_info, clear_mask, draw_rect->left, drawable_height - draw_rect->bottom,
++                    draw_rect->right - draw_rect->left, draw_rect->bottom - draw_rect->top, drawable_width, drawable_height);
+     }
+     else
+     {
+@@ -292,16 +321,13 @@
+             }
+ 
+             if (render_offscreen)
+-            {
+-                gl_info->gl_ops.gl.p_glScissor(current_rect.left, current_rect.top,
+-                        current_rect.right - current_rect.left, current_rect.bottom - current_rect.top);
+-            }
++                ffp_blitter_scissored_clear(gl_info, clear_mask, current_rect.left, current_rect.top,
++                        current_rect.right - current_rect.left, current_rect.bottom - current_rect.top,
++                        drawable_width, drawable_height);
+             else
+-            {
+-                gl_info->gl_ops.gl.p_glScissor(current_rect.left, drawable_height - current_rect.bottom,
+-                          current_rect.right - current_rect.left, current_rect.bottom - current_rect.top);
+-            }
+-            gl_info->gl_ops.gl.p_glClear(clear_mask);
++                ffp_blitter_scissored_clear(gl_info, clear_mask, current_rect.left, drawable_height - current_rect.bottom,
++                        current_rect.right - current_rect.left, current_rect.bottom - current_rect.top,
++                        drawable_width, drawable_height);
+         }
+     }
+     context->scissor_rect_count = WINED3D_MAX_VIEWPORTS;

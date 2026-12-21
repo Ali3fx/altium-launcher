@@ -43,6 +43,8 @@ check "Direct3D 11 on Metal (DXMT), level 11"   "feature level b\."     run d3d1
 check "Direct2D into a Direct3D 11 texture"     "CORRECT"               run d2d_on_d3d11_probe.exe
 check "Direct2D on a swap chain (patch 6)"      "all steps passed"      run d2d_swapchain_probe.exe 10 gdi
 check "GDI drawing into Direct2D (patch 34)"    "GDI INTEROP OK"        run d2d_gdi_interop_probe.exe
+check "Direct2D arcs (patch 37)"                 "ARC OK"                run d2d_arc_probe.exe
+check "icon for a file without extension (patch 38)" "ICON OK"          run assoc_icon_probe.exe
 check "RSA decryption without padding (patch 5)" "plaintext MATCHES"    run bcrypt_rsa_raw_probe.exe
 check "short network-adapter list (patch 15)"   "^[1-4] adapters"       run adapters_probe.exe
 check "HTTPS through the bundled GnuTLS"        "HTTP 200"              run https_probe.exe
@@ -71,6 +73,13 @@ if [ "$windows" = 1 ]; then
     for i in \$(seq 1 30); do grep -q ready '$BUILDROOT/gaks.out' 2>/dev/null && break; sleep 0.5; done
     for i in 1 2 3; do osascript -e 'tell application \"Finder\" to activate' >/dev/null 2>&1; sleep 1; printf '100 move 1 1\\n' > '$BUILDROOT/gaks-mouse.txt'; sleep 1.5; done
     sleep 6; cat '$BUILDROOT/gaks.out'"
+  # Command-Q through the test aid (key 12 = Q, modifier 8 = Command)
+  check "Command-Q closes the main window (patch 41)" "QUIT BY WM_CLOSE" /bin/sh -c "
+    rm -f '$BUILDROOT/quit.out'
+    ( cd '$P' && WINE_MAC_QUIT_CLOSES_WINDOWS=1 WINE_MAC_TEST_MOUSE='$BUILDROOT/quit-keys.txt' '$E' run 'C:\\probes\\quit_probe.exe' 20 > '$BUILDROOT/quit.out' 2>&1 & )
+    for i in \$(seq 1 30); do grep -q 'main window' '$BUILDROOT/quit.out' 2>/dev/null && break; sleep 0.5; done
+    sleep 1; printf '100 key 12 8 q\\n' > '$BUILDROOT/quit-keys.txt'
+    for i in \$(seq 1 30); do grep -q -E 'exiting|timed out' '$BUILDROOT/quit.out' && break; sleep 0.5; done; cat '$BUILDROOT/quit.out'"
   check "floating panel: left edge resizes (patch 25)"  "nc left down +10"  env ALTIUM_WINE_WORK="$BUILDROOT" "$proj/env/edge_resize_test.sh" selftest
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
@@ -86,7 +95,8 @@ if [ "$windows" = 1 ]; then
     ALTIUM_LAUNCHER_HOME="$HOME/Library/Application Support/Altium Launcher" "$E" stop >/dev/null 2>&1
   fi
   setup="$(ls "$HOME"/altium-wine/installer/AltiumDesignerSetup*.exe 2>/dev/null | head -1)"
-  if [ -n "$setup" ]; then
+  # the installer refuses to start while Altium is open
+  if [ -n "$setup" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
     check "Altium's installer opens its window" "TInstallerForm" /bin/sh -c "
       '$E' install '$setup' >/dev/null 2>&1 &
       sleep 40; ( cd '$P' && '$E' run 'C:\\probes\\windows_all.exe' ); '$E' stop >/dev/null; wait"

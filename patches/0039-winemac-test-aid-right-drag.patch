@@ -1,0 +1,29 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -369,6 +369,7 @@
+         else if ([kind isEqualToString:@"up"]) type = NSEventTypeLeftMouseUp;
+         else if ([kind isEqualToString:@"rdown"]) type = NSEventTypeRightMouseDown;
+         else if ([kind isEqualToString:@"rup"]) type = NSEventTypeRightMouseUp;
++        else if ([kind isEqualToString:@"rdrag"]) type = NSEventTypeRightMouseDragged;
+ 
+         /* The frontmost of *our* windows at the point: other programs' windows may cover
+            ours on a desktop that is in use, and the events never reach them anyway. */
+@@ -406,6 +407,18 @@
+                                 eventNumber:0
+                                  clickCount:1
+                                    pressure:(type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeMouseMoved) ? 0 : 1];
++        /* +mouseEventWithType: leaves the button number at 0 (left) for right-button
++           events too, and winemac takes the button from it. */
++        if (event && (type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp || type == NSEventTypeRightMouseDragged))
++        {
++            CGEventRef cg = CGEventCreateCopy([event CGEvent]);
++            if (cg)
++            {
++                CGEventSetIntegerValueField(cg, kCGMouseEventButtonNumber, 1);
++                event = [NSEvent eventWithCGEvent:cg];
++                CFRelease(cg);
++            }
++        }
+         if (getenv("WINE_MAC_TEST_MOUSE_LOG"))
+         {
+             CGEventRef cg = [event CGEvent];

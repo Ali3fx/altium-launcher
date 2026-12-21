@@ -1,0 +1,107 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -19,6 +19,9 @@
+  */
+ 
+ #import <QuartzCore/QuartzCore.h>
++#include <crt_externs.h>
++#include <spawn.h>
++#include <sys/wait.h>
+ #import "cocoa_app.h"
+ #import "cocoa_cursorclipping.h"
+ #import "cocoa_event.h"
+@@ -2825,6 +2828,94 @@
+         [self adjustWindowLevels];
+     }
+ 
++    /* Documents opened from the Finder: a double click, Open With, a drop on the Dock icon.
++       Off unless WINE_MAC_OPEN_WITH names Wine's "wine" program (the app that runs the
++       program has to declare the document types). Each document is handed to
++       "wine start /unix <file>", which opens it with the program the environment associates
++       with it, as a double click in Explorer would; a program like Altium Designer then
++       passes it to its running copy. A program that is still starting could not take it
++       yet, so documents wait until the program shows a main window, and 3 s more. */
++    static BOOL program_has_main_window(void)
++    {
++        NSWindow* window;
++        for (window in [NSApp windows])
++        {
++            NSRect visible = [[window screen] visibleFrame];
++            if (![window isKindOfClass:[WineWindow class]] || ![window isVisible]) continue;
++            if ([window styleMask] & NSWindowStyleMaskTitled) return TRUE;
++            if (NSWidth([window frame]) * NSHeight([window frame]) >= 0.6 * NSWidth(visible) * NSHeight(visible))
++                return TRUE;   /* maximized, without a Mac title bar */
++        }
++        return FALSE;
++    }
++
++    static void open_document_with_wine(const char* wine, NSString* path)
++    {
++        char* argv[5];
++        pid_t pid;
++
++        argv[0] = (char*)wine;
++        argv[1] = (char*)"start";
++        argv[2] = (char*)"/unix";
++        argv[3] = (char*)[path fileSystemRepresentation];
++        argv[4] = NULL;
++        if (posix_spawn(&pid, wine, NULL, NULL, argv, *_NSGetEnviron()) == 0)
++        {
++            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
++                int status;
++                while (waitpid(pid, &status, 0) < 0 && errno == EINTR);
++            });
++        }
++        else
++            fprintf(stderr, "winemac: could not open %s: %s\n", argv[3], strerror(errno));
++    }
++
++    static NSMutableArray* pending_documents;
++    static NSDate* documents_waiting_since;
++    static NSDate* main_window_since;
++
++    - (void) openPendingDocuments:(NSTimer*)timer
++    {
++        const char* wine = getenv("WINE_MAC_OPEN_WITH");
++        NSDate* now = [NSDate date];
++        NSString* path;
++
++        if (!main_window_since && program_has_main_window())
++            main_window_since = [now retain];
++        /* wait for the main window and 3 s more, or 2 minutes at most */
++        if ((!main_window_since || [now timeIntervalSinceDate:main_window_since] < 3) &&
++            [now timeIntervalSinceDate:documents_waiting_since] < 120)
++            return;
++
++        [timer invalidate];
++        for (path in pending_documents)
++            open_document_with_wine(wine, path);
++        [pending_documents removeAllObjects];
++        [documents_waiting_since release];
++        documents_waiting_since = nil;
++    }
++
++    - (void) application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls
++    {
++        const char* wine = getenv("WINE_MAC_OPEN_WITH");
++        BOOL waiting = documents_waiting_since != nil;
++        NSURL* url;
++
++        if (!wine || !*wine) return;
++        if (!main_window_since && program_has_main_window())
++            main_window_since = [[NSDate distantPast] retain];   /* it was running already */
++        if (!pending_documents) pending_documents = [[NSMutableArray alloc] init];
++        for (url in urls)
++            if ([url isFileURL]) [pending_documents addObject:[url path]];
++        if (waiting || ![pending_documents count]) return;
++
++        documents_waiting_since = [[NSDate date] retain];
++        [self openPendingDocuments:nil];
++        if ([pending_documents count])
++            [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(openPendingDocuments:)
++                                           userInfo:nil repeats:YES];
++    }
++
+     - (BOOL) applicationShouldHandleReopen:(NSApplication*)theApplication hasVisibleWindows:(BOOL)flag
+     {
+         // Note that "flag" is often wrong.  WineWindows are NSPanels and NSPanels

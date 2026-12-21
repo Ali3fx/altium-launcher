@@ -2,6 +2,38 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+
+- **Open Altium's files from the Finder.** The Altium Designer app now declares the file types
+  Altium's installer registered (`.PrjPcb`, `.PcbDoc`, `.SchDoc`, `.PcbLib`, `.SchLib`, `.OutJob`
+  and more). Double-click one, use Open With, or drop files on the Dock icon; while Altium is still
+  starting, files wait until its main window is up (patch 40). Existing Altium Designer apps are
+  remade once at the next start.
+- **⌘Q quits Altium.** ⌘Q, Quit in the app menu and Quit in the Dock now close Altium's main
+  window as its close button does, so Altium asks about unsaved changes and shuts down normally,
+  returning its licence lease (patch 41). Before, quitting needed ⌘⌥Q and ended Altium like the
+  end of a Windows session, without its own shutdown.
+- **A Mac alert when Altium crashes**, with a button that shows the log, instead of Wine's crash
+  dialog.
+- **Move to Applications:** opened from the disk image or Downloads, Altium Launcher offers to move
+  itself to the Applications folder.
+
+### Fixed
+
+- The multi-board schematic (.MbsDoc) and ActiveBOM drew with WPF in software and were slow to pan
+  and zoom. WPF now draws on the GPU (Direct3D 9 on OpenGL), and the views no longer stay black
+  (patch 35) or turn black around what was redrawn (patch 36).
+- Arcs were missing from schematic symbols, such as the coils of inductors (patch 37).
+- An error about Altium's `CommonImagesManager` popped up at every start (patch 38).
+- Logs no longer start with several hundred lines of MoltenVK information.
+
+### Changed
+
+- Settings that come with an update are applied by the Altium Designer app at its next start,
+  without opening Altium Launcher.
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed
@@ -52,5 +84,6 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.1.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.0

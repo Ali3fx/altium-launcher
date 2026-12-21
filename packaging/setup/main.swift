@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Relocation.offerIfNeeded() { return }   // moving itself to Applications, then relaunching
         let hosting = NSHostingController(rootView: MainView(model: model))
         hosting.sizingOptions = []   // the window keeps the size set below
         window = NSWindow(contentViewController: hosting)

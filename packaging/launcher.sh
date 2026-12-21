@@ -44,6 +44,9 @@ if altium_running; then exit 0; fi
 # are deep inside this app.
 [ "${#WINEROOT}" -le 180 ] || fail "This app is in a folder whose path is too long for Windows programs. Move it to the Applications folder."
 has_rosetta || setup "Rosetta is not installed. Install it with: softwareupdate --install-rosetta"
+# Settings that came with an update of Altium Launcher are applied here, without asking:
+# they take a few seconds, once.
+[ "$(prefix_state)" = unconfigured ] && /bin/bash "$RES/support/engine.sh" prefix >/dev/null 2>&1
 [ "$(prefix_state)" = ready ] || setup "The Windows environment has not been set up: $WINEPREFIX"
 X2="$(find_x2)"
 [ -n "$X2" ] || setup "Altium Designer is not installed in $WINEPREFIX"
@@ -80,15 +83,21 @@ export WINEDLLOVERRIDES="mshtml=d"             # no Gecko download prompt
 # depends on which window was active can be read from the log afterwards. Cheap.
 export WINE_LOG_ACTIVATION="${WINE_LOG_ACTIVATION:-1}"
 export WINEPRELOADERAPPNAME="Altium Designer"  # name in the Mac menu bar
+# Altium's files opened from the Finder (the Altium Designer app declares their types) go to
+# "wine start /unix <file>", like a double click in Explorer (patch 40).
+export WINE_MAC_OPEN_WITH="$WINE"
+# Command-Q, Quit in the menu and in the Dock close Altium's main window, as its close button
+# does: Altium asks about unsaved changes and shuts down normally, returning its licence lease
+# (patch 41). Without it, quitting ends Altium like the end of a Windows session.
+export WINE_MAC_QUIT_CLOSES_WINDOWS=1
 
 # When Altium has exited, stop what it leaves behind in the environment (browser helper
-# processes, Wine services) so the next start is clean. $$ is this process, which
-# becomes Altium below.
+# processes, Wine services) so the next start is clean, and say so if it crashed
+# (support/watcher.sh). $$ is this process, which becomes Altium below.
 # It runs in its own session: macOS ends what is left of an app's process group when
 # the app exits, which would stop this helper before it has done its work.
-WATCH='while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 3; done; /bin/sleep 3
-/usr/bin/pgrep -i -f "$3" >/dev/null || "$2" -k'
-/usr/bin/perl -e 'use POSIX; exit 0 if fork; setsid(); exec @ARGV' /bin/sh -c "$WATCH" watcher $$ "$WINESERVER" "$RUNNING" >/dev/null 2>&1
+/usr/bin/perl -e 'use POSIX; exit 0 if fork; setsid(); exec @ARGV' \
+  /bin/bash "$RES/support/watcher.sh" $$ "$WINESERVER" "$RUNNING" "$LOG" >/dev/null 2>&1
 
 # SpaceMouse: a helper passes motion from 3Dconnexion's Mac driver to the TDxInput
 # stand-in registered in the environment. It stops when Altium exits.

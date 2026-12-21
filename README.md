@@ -21,8 +21,8 @@
 
 Altium Launcher is a Mac app that installs and runs **Altium Designer 26** on Apple Silicon. Inside
 is a Wine built from the source CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2,
-with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and more than thirty Wine
-fixes made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall).
+with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and forty-two Wine fixes
+made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall).
 
 > [!IMPORTANT]
 > Altium Launcher is not made, endorsed or supported by Altium. It contains no Altium software:
@@ -36,6 +36,14 @@ fixes made for Altium. The approach follows [Recall](https://github.com/AsherJN/
 - **Altium Designer as a real Mac app.** An **Altium Designer** app with Altium's own icon appears
   in Applications; open it from there, Launchpad or the Dock. One Dock icon, a native title bar,
   full screen, smooth window dragging and tiling.
+- **Opens Altium's files from the Finder.** Double-click a `.PrjPcb`, `.PcbDoc`, `.SchDoc` or any
+  other file type Altium registered, choose Open With, or drop files on the Dock icon. If Altium is
+  still starting, the file opens once its main window is up.
+- **⌘Q quits Altium properly.** ⌘Q, Quit in the menu and in the Dock close Altium as its close
+  button does: it asks about unsaved changes and returns its licence lease.
+- **Behaves like a Mac app when things go wrong.** If Altium crashes, a Mac alert offers the log
+  instead of Wine's crash dialog; opened from the disk image, Altium Launcher offers to move itself
+  to Applications.
 - **Fast drawing.** Schematic, PCB and 3D views use Direct3D 11 and Direct2D on Metal.
 - **3Dconnexion SpaceMouse** support through 3DxWare for macOS.
 - **Settings in one place:** updating Altium, display scaling, SpaceMouse, logs and maintenance.
@@ -74,12 +82,14 @@ Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 | Floating panels resize by their edges | patch 25 |
 | Opening projects (File › Open Project) | patch 33 |
 | New projects with Altium's default sheet template | patch 34 |
+| Multi-board schematic and ActiveBOM (WPF) on the GPU, without black areas | patches 35, 36 |
+| Arcs in schematic symbols (inductor coils) | patch 37 |
+| Opening Altium's files from the Finder | patch 40 |
+| ⌘Q, Quit in the menu and the Dock | patch 41 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-**Known gaps:** the multi-board schematic (.MbsDoc) is slow: it is drawn with WPF, which renders
-in software here because its Direct3D 9 path draws nothing inside Altium's windows. Idle CPU use of
-30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
+**Known gaps:** idle CPU use of 30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
 DirectComposition), so Altium is set to use its bundled CefSharp browser. The app is not notarised.
 Every finding is written up in [`docs/NOTES.md`](docs/NOTES.md).
 
@@ -99,8 +109,8 @@ pieces and test probes, assembles `Altium Launcher.app`, runs the self-test and 
 `--dmg <file>` writes a disk image; `--rebuild` starts Wine from scratch.
 
 `packaging/selftest.sh` checks a built app in a throwaway environment: Direct3D 11, Direct2D
-interop, the crypto and network fixes, HTTPS, SpaceMouse, panel resizing, the drawing fixes, the
-Altium Designer app, and that Altium's installer starts.
+interop and arcs, the crypto and network fixes, HTTPS, SpaceMouse, panel resizing, the drawing
+fixes, file icons, the Altium Designer app, and that Altium's installer starts.
 
 **DXMT:** the app needs a DXMT build with Direct2D interop (DXMT PR 222, merged after v0.80). DXMT's
 CI builds expire, so the tested build of commit `0060b56d` is kept as an asset of this project's
@@ -157,6 +167,14 @@ runner (Actions › Release build › Run workflow).
 | 32 | opt-in activation log (`WINE_LOG_ACTIVATION=1`, on in the app; `=2` adds focus, stacks, Mac focus hand-overs) |
 | 33 | destroying a hidden window that holds the focus moves the focus to its parent, as on Windows ("Control 'View…' has no parent window" after File → Open Project) |
 | 34 | GDI drawing into a Direct2D target on DXMT works on a copy of the target (`D2DERR_TARGET_NOT_GDI_COMPATIBLE` on a new project's default sheet) |
+| 35 | OpenGL views: attach waiting contexts when a view is shown, show the view the context draws to, repaint after lost frames, no main-thread self-wait (WPF's multi-board schematic and ActiveBOM were black) |
+| 36 | wined3d: Apple's OpenGL cleared the whole frame for the first scissored clear after a view change; partial clears now read one pixel back first (black margins in WPF views) |
+| 37 | `ID2D1GeometrySink::AddArc` draws arcs (it added a straight line: inductor coils were missing) |
+| 38 | `ExtractAssociatedIcon` falls back to the generic file icon, as Windows does (an error from Altium's `CommonImagesManager` at every start) |
+| 39 | test aid: right-button drags |
+| 40 | documents opened from the Finder go to `wine start /unix` once the program has a main window (`WINE_MAC_OPEN_WITH`) |
+| 41 | quitting from the Mac (⌘Q, the menu, the Dock) closes the main windows like their close buttons, instead of ending a Windows session and terminating (`WINE_MAC_QUIT_CLOSES_WINDOWS`) |
+| 42 | test aid: key presses carry their characters and Command keys go to the menus first, so ⌘Q can be tested |
 
 ## Contributing
 

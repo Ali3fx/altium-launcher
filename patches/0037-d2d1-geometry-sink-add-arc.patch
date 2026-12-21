@@ -1,0 +1,119 @@
+--- a/dlls/d2d1/geometry.c
++++ b/dlls/d2d1/geometry.c
+@@ -3357,13 +3357,89 @@
+     }
+ 
+     geometry->u.path.segment_count += bezier_count;
++}
++
++/* Approximates an elliptical arc with at most four cubic Béziers (one per quarter turn),
++ * using the endpoint parameterisation of SVG (its implementation notes, F.6.5). Returns
++ * the number of Béziers, or 0 when the arc is a straight line. */
++static unsigned int d2d_arc_to_beziers(const D2D1_POINT_2F *start, const D2D1_ARC_SEGMENT *arc,
++        D2D1_BEZIER_SEGMENT *beziers)
++{
++    double rx = fabs(arc->size.width), ry = fabs(arc->size.height);
++    double phi = arc->rotationAngle * M_PI / 180.0, cos_phi = cos(phi), sin_phi = sin(phi);
++    double dx = (start->x - arc->point.x) / 2.0, dy = (start->y - arc->point.y) / 2.0;
++    double x1 = cos_phi * dx + sin_phi * dy, y1 = -sin_phi * dx + cos_phi * dy;
++    double lambda, num, den, coef, cxp, cyp, cx, cy, ux, uy, vx, vy, theta, delta, step, alpha, t;
++    BOOL large = arc->arcSize == D2D1_ARC_SIZE_LARGE;
++    BOOL sweep = arc->sweepDirection == D2D1_SWEEP_DIRECTION_CLOCKWISE;
++    unsigned int i, count;
++
++    if (rx == 0.0 || ry == 0.0 || (dx == 0.0 && dy == 0.0))
++        return 0;
++
++    if ((lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry)) > 1.0)
++    {
++        rx *= sqrt(lambda);
++        ry *= sqrt(lambda);
++    }
++
++    num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
++    den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
++    coef = den > 0.0 && num > 0.0 ? sqrt(num / den) : 0.0;
++    if (large == sweep)
++        coef = -coef;
++    cxp = coef * rx * y1 / ry;
++    cyp = -coef * ry * x1 / rx;
++    cx = cos_phi * cxp - sin_phi * cyp + (start->x + arc->point.x) / 2.0;
++    cy = sin_phi * cxp + cos_phi * cyp + (start->y + arc->point.y) / 2.0;
++
++    ux = (x1 - cxp) / rx;
++    uy = (y1 - cyp) / ry;
++    vx = (-x1 - cxp) / rx;
++    vy = (-y1 - cyp) / ry;
++    theta = atan2(uy, ux);
++    delta = atan2(ux * vy - uy * vx, ux * vx + uy * vy);
++    if (!sweep && delta > 0.0)
++        delta -= 2.0 * M_PI;
++    else if (sweep && delta < 0.0)
++        delta += 2.0 * M_PI;
++
++    count = (unsigned int)ceil(fabs(delta) / (M_PI / 2.0) - 1e-6);
++    if (count < 1) count = 1;
++    if (count > 4) count = 4;
++    step = delta / count;
++    alpha = 4.0 / 3.0 * tan(step / 4.0);
++
++    for (i = 0, t = theta; i < count; ++i, t += step)
++    {
++        double c1 = cos(t), s1 = sin(t), c2 = cos(t + step), s2 = sin(t + step);
++        double x1e = rx * c1, y1e = ry * s1, x2e = rx * c2, y2e = ry * s2;
++        double d1x = -rx * s1, d1y = ry * c1, d2x = -rx * s2, d2y = ry * c2;
++        double px, py;
++
++        px = x1e + alpha * d1x; py = y1e + alpha * d1y;
++        beziers[i].point1.x = cx + cos_phi * px - sin_phi * py;
++        beziers[i].point1.y = cy + sin_phi * px + cos_phi * py;
++        px = x2e - alpha * d2x; py = y2e - alpha * d2y;
++        beziers[i].point2.x = cx + cos_phi * px - sin_phi * py;
++        beziers[i].point2.y = cy + sin_phi * px + cos_phi * py;
++        beziers[i].point3.x = cx + cos_phi * x2e - sin_phi * y2e;
++        beziers[i].point3.y = cy + sin_phi * x2e + cos_phi * y2e;
++    }
++    beziers[count - 1].point3 = arc->point;
++
++    return count;
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_geometry_sink_AddArc(ID2D1GeometrySink *iface, const D2D1_ARC_SEGMENT *arc)
+ {
+     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
++    const struct d2d_figure *figure;
++    D2D1_BEZIER_SEGMENT beziers[4];
++    D2D1_POINT_2F start;
++    unsigned int count;
+ 
+-    FIXME("iface %p, arc %p stub!\n", iface, arc);
++    TRACE("iface %p, arc %p.\n", iface, arc);
+ 
+     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
+     {
+@@ -3371,13 +3447,21 @@
+         return;
+     }
+ 
+-    if (!d2d_figure_add_vertex(&geometry->u.path.figures[geometry->u.path.figure_count - 1], arc->point))
++    /* Was a stub that added a straight line, and Altium Designer drew no arcs: the coils
++     * of its inductor symbols were missing. */
++    figure = &geometry->u.path.figures[geometry->u.path.figure_count - 1];
++    start = figure->vertices[figure->vertex_count - 1];
++    TRACE("from %s to %s, size %.8e x %.8e, rotation %.8e, sweep %u, size %u.\n",
++            debug_d2d_point_2f(&start), debug_d2d_point_2f(&arc->point), arc->size.width, arc->size.height,
++            arc->rotationAngle, arc->sweepDirection, arc->arcSize);
++
++    if (!(count = d2d_arc_to_beziers(&start, arc, beziers)))
+     {
+-        ERR("Failed to add vertex.\n");
++        if (start.x != arc->point.x || start.y != arc->point.y)
++            d2d_geometry_sink_AddLines(iface, &arc->point, 1);
+         return;
+     }
+-
+-    ++geometry->u.path.segment_count;
++    d2d_geometry_sink_AddBeziers(iface, beziers, count);
+ }
+ 
+ /* WINE_D2D_STATS: timing wrappers, see d2d1_private.h */

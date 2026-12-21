@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
-APP_VERSION=1.0.1
+APP_VERSION=1.1.0
 # The Windows environment is refreshed by Wine whenever this file's time changes.
 # Keep it fixed while Wine's own files (not ours) stay the same; change it to force
 # a refresh of existing environments after a Wine upgrade.
@@ -56,7 +56,8 @@ export SDKROOT="${SDKROOT:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
   { grep -E "error" || true; }
 [ -x "$C/MacOS/AltiumLauncher" ] || { echo "The set-up window did not compile" >&2; exit 1; }
 cp "$here/launcher.sh" "$C/Resources/support/launcher.sh"; chmod 755 "$C/Resources/support/launcher.sh"
-cp "$here/support/common.sh" "$here/support/engine.sh" "$C/Resources/support/"; chmod 755 "$C/Resources/support/engine.sh"
+cp "$here/support/common.sh" "$here/support/engine.sh" "$here/support/watcher.sh" "$C/Resources/support/"
+chmod 755 "$C/Resources/support/engine.sh" "$C/Resources/support/watcher.sh"
 # SpaceMouse (built by spacemouse/build.sh): Mac helper and the library Altium loads.
 if [ -x "$proj/spacemouse/build/spacemouse-bridge" ]; then cp "$proj/spacemouse/build/spacemouse-bridge" "$C/MacOS/"; fi
 if [ -f "$proj/spacemouse/build/wine-tdxinput.dll" ]; then cp "$proj/spacemouse/build/wine-tdxinput.dll" "$C/Resources/support/"; fi
