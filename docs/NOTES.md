@@ -1362,3 +1362,49 @@ key events had no characters (menus match on them) and skipped the menus, which 
 a Command key to from a real key press; a fifth field now gives the characters and a Command key
 goes to `-[NSMenu performKeyEquivalent:]` first. Checked: ⌘Q with the setting → `QUIT BY WM_CLOSE`,
 panel untouched; without it ⌘Q does nothing and ⌘⌥Q still ends the session as before.
+
+## Tab switches without black (patch 43, 21 Dec)
+
+**What the user saw** (screen recording, 57 s, start-up and tab switches): every switch to a
+schematic or PCB tab turned the document area solid black for 0.6–0.75 s before the drawing
+appeared, also when switching back to a tab shown before. Other observations, not changed here:
+at start-up the main window appears at its normal size, moves, then maximizes over about 4 s
+(Altium's own sequence, slow under Wine; the driver already keeps new windows transparent until
+their first paint), and once a frame drawn for a smaller view was shown stretched for one frame.
+
+**Cause.** Two pieces of the driver, both meant to avoid worse things:
+- patch 28 hides a view the moment its window or tab page is hidden and paints its area black
+  (stale panel strips showed otherwise);
+- a new Direct3D-on-Metal view became the window's current view when its swap chain was created
+  (only a view *replacing* one in the same window waited for its first present, patch 12), and
+  its Metal layer had a black background: a black rectangle until the first frame. Altium needs
+  about half a second for a tab's first frame (its own drawing; DXMT's shader cache for X2.EXE is
+  kept between runs in `$(getconf DARWIN_USER_CACHE_DIR)dxmt/X2.EXE`, 2 MB).
+Windows shows the old picture until the new one is presented.
+
+**Fix.** A view that goes away while shown (hidden, or its swap chain released while shown)
+*lingers*: it stays on screen with its last frame and its last clipping, and patch 28's black is
+painted underneath. It is hidden when another shown view in the same Mac window presents over its
+area (100 ms later, so that frame is up), when a surface flush puts anything but black there
+(sampled every 4th pixel of every 4th row: a GDI page took over), when its window is shown again
+(then it just stays), or after `WINE_MAC_LINGER_MS` (default 1500; 0 = old behaviour). The delayed
+hides carry a generation number on the view, so a view shown again in the meantime is not hidden.
+A new Direct3D-on-Metal view always waits for its first present, and the Metal layer has no
+background colour. Mouse clicks are routed by Wine from screen positions, not through these
+views, so a lingering picture never takes a click.
+
+**Measured** with `probes/tab_flash_probe.c` (pages: red and blue Direct3D views that paint
+nothing with GDI and draw 400 ms after being shown, green GDI page) and `env/tab_flash_test.sh`
+(records only the probe window's interior at 60 fps and prints what the page area showed):
+
+| switch | 1.1.0 | patch 43 |
+|---|---|---|
+| Direct3D → new Direct3D view | 433 ms black | red stays until blue's frame |
+| Direct3D → GDI page | 33 ms black/garbage | clean |
+| GDI → Direct3D shown before | 16 ms of the old page | clean |
+| Direct3D ↔ Direct3D shown before | 16–33 ms black | clean |
+| same with swap chains released on hide and re-created on show | — | clean |
+
+Self-test (all 19 non-window checks, including patch 28's strips) passes. Not yet seen in
+Altium itself. Known limit: if the tab that takes over is drawn with GDI in pure black, the old
+picture stays until its timeout.

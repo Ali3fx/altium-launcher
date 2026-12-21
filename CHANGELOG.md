@@ -2,6 +2,14 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.1.1] - 2026-12-21
+
+### Fixed
+
+- Switching document tabs (and opening documents) flashed the document area black for about half
+  a second. The previous picture now stays until the new tab has drawn, as on Windows; the short
+  black blink on every other tab switch is gone too (patch 43).
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
@@ -84,6 +92,7 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.1.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.0

@@ -21,7 +21,7 @@
 
 Altium Launcher is a Mac app that installs and runs **Altium Designer 26** on Apple Silicon. Inside
 is a Wine built from the source CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2,
-with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and forty-two Wine fixes
+with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and forty-three Wine fixes
 made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall).
 
 > [!IMPORTANT]
@@ -86,6 +86,7 @@ Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 | Arcs in schematic symbols (inductor coils) | patch 37 |
 | Opening Altium's files from the Finder | patch 40 |
 | ⌘Q, Quit in the menu and the Dock | patch 41 |
+| Switching document tabs without a black flash: the old picture stays until the new one is drawn | patch 43 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
@@ -175,6 +176,7 @@ runner (Actions › Release build › Run workflow).
 | 40 | documents opened from the Finder go to `wine start /unix` once the program has a main window (`WINE_MAC_OPEN_WITH`) |
 | 41 | quitting from the Mac (⌘Q, the menu, the Dock) closes the main windows like their close buttons, instead of ending a Windows session and terminating (`WINE_MAC_QUIT_CLOSES_WINDOWS`) |
 | 42 | test aid: key presses carry their characters and Command keys go to the menus first, so ⌘Q can be tested |
+| 43 | a Direct3D view that goes away (tab switched, swap chain released) keeps its last frame on screen until the next view presents or GDI draws there; new views wait for their first frame (`WINE_MAC_LINGER_MS`, default 1500, 0 = off) |
 
 ## Contributing
 

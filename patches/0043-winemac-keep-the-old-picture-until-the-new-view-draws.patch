@@ -1,0 +1,453 @@
+winemac: Keep a document tab's last picture until the next one is drawn.
+
+Switching document tabs in Altium Designer showed black for about half a second:
+the outgoing Direct3D view was hidden and its area painted black at once (patch 28),
+and the incoming tab's new view was made current, with a black layer, as soon as its
+swap chain was created, long before its first frame. Windows keeps showing the old
+picture until the new one is presented.
+
+A view that goes away while shown (window or tab page hidden, or swap chain released)
+now stays on screen with its last frame, with the black painted underneath, until
+another shown view presents over it, GDI draws anything but black there, its window
+is shown again, or WINE_MAC_LINGER_MS (default 1500) passes. A new Direct3D-on-Metal
+view waits for its first present even when there is no view to replace, and its
+Metal layer has no background colour.
+
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1306,8 +1306,195 @@
+         NtUserReleaseDC(target, hdc);
+     }
+     NtUserRedrawWindow(target, &rect, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++}
++
++/***********************************************************************
++ *              Lingering views
++ *
++ * clear_under_client_view() leaves black where a view was, and that black stayed on
++ * screen until whatever took the area drew. In Altium Designer that is the next
++ * document tab's Direct3D view, and its first frame takes about half a second: every
++ * tab switch flashed black. Windows shows the old picture until the new one is drawn.
++ *
++ * So a view that goes away because its window (or a tab page above it) was hidden
++ * stays on screen, still showing its last frame, and the black is painted underneath.
++ * It is hidden when:
++ *  - another shown view in the same Mac window presents over its area (the new tab's
++ *    first frame), a little later so that frame is on screen first;
++ *  - GDI draws anything but black into its area (a tab drawn with GDI took over);
++ *  - its window is shown again (then it simply stays), or
++ *  - after WINE_MAC_LINGER_MS milliseconds (default 1500; 0 turns this off).
++ */
++struct lingering_view
++{
++    macdrv_window window;       /* the Mac window holding the view */
++    macdrv_view   view;
++    RECT          rect;         /* the view's frame, in the Mac window's content coordinates */
++    ULONGLONG     deadline;
++};
++
++#define MAX_LINGERING 8
++static pthread_mutex_t linger_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct lingering_view lingering[MAX_LINGERING];
++static volatile int lingering_count;
++
++static ULONGLONG linger_now(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (ULONGLONG)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static int linger_ms(void)
++{
++    static int ms = -1;
++    if (ms < 0)
++    {
++        const char *env = getenv("WINE_MAC_LINGER_MS");
++        ms = env ? atoi(env) : 1500;
++        if (ms < 0) ms = 0;
++    }
++    return ms;
++}
++
++/* called with linger_mutex held */
++static void linger_purge(void)
++{
++    ULONGLONG now = linger_now();
++    int i;
++    for (i = lingering_count - 1; i >= 0; i--)
++        if (now >= lingering[i].deadline) lingering[i] = lingering[--lingering_count];
++}
++
++/* called with linger_mutex held */
++static int linger_find(macdrv_view view)
++{
++    int i;
++    for (i = 0; i < lingering_count; i++) if (lingering[i].view == view) return i;
++    return -1;
++}
++
++static BOOL linger_start(macdrv_window window, macdrv_view view, const RECT *rect)
++{
++    int ms = linger_ms(), i;
++
++    if (!ms || !window || IsRectEmpty(rect)) return FALSE;
++    pthread_mutex_lock(&linger_mutex);
++    linger_purge();
++    if ((i = linger_find(view)) < 0 && lingering_count < MAX_LINGERING) i = lingering_count++;
++    if (i >= 0)
++    {
++        lingering[i].window = window;
++        lingering[i].view = view;
++        lingering[i].rect = *rect;
++        lingering[i].deadline = linger_now() + ms;
++    }
++    pthread_mutex_unlock(&linger_mutex);
++    if (i < 0) return FALSE;
++    TRACE("view %p lingers over %s\n", view, wine_dbgstr_rect(rect));
++    macdrv_set_view_hidden_unless_changed(view, ms);
++    return TRUE;
++}
++
++/* Forget a lingering view; the caller shows or hides it. Returns whether it was lingering. */
++static BOOL linger_cancel(macdrv_view view)
++{
++    BOOL found = FALSE;
++    int i;
++
++    if (!lingering_count) return FALSE;
++    pthread_mutex_lock(&linger_mutex);
++    linger_purge();
++    if ((i = linger_find(view)) >= 0)
++    {
++        lingering[i] = lingering[--lingering_count];
++        found = TRUE;
++    }
++    pthread_mutex_unlock(&linger_mutex);
++    return found;
++}
++
++static BOOL is_lingering(macdrv_view view)
++{
++    BOOL found;
++
++    if (!lingering_count) return FALSE;
++    pthread_mutex_lock(&linger_mutex);
++    linger_purge();
++    found = linger_find(view) >= 0;
++    pthread_mutex_unlock(&linger_mutex);
++    return found;
++}
++
++/* A shown view in window presented over rect: views lingering there are not needed. */
++static void linger_end_for_present(macdrv_window window, macdrv_view view, const RECT *rect)
++{
++    macdrv_view ended[MAX_LINGERING];
++    int i, count = 0;
++    RECT r;
++
++    pthread_mutex_lock(&linger_mutex);
++    linger_purge();
++    for (i = lingering_count - 1; i >= 0; i--)
++    {
++        if (lingering[i].window != window || lingering[i].view == view) continue;
++        if (!intersect_rect(&r, &lingering[i].rect, rect)) continue;
++        ended[count++] = lingering[i].view;
++        lingering[i] = lingering[--lingering_count];
++    }
++    pthread_mutex_unlock(&linger_mutex);
++    for (i = 0; i < count; i++)
++    {
++        TRACE("view %p: replaced by view %p\n", ended[i], view);
++        macdrv_set_view_hidden_unless_changed(ended[i], 100);
++    }
+ }
+ 
++/***********************************************************************
++ *              macdrv_lingering_flush
++ *
++ * Called with every flush of a window surface: if GDI drew something other than black
++ * where a view lingers, that drawing is what belongs there now.
++ */
++void macdrv_lingering_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
++                            const BITMAPINFO *info, const void *bits)
++{
++    macdrv_view ended[MAX_LINGERING];
++    int i, count = 0, width = info->bmiHeader.biWidth, height = abs(info->bmiHeader.biHeight);
++    int stride = info->bmiHeader.biSizeImage / max(height, 1);
++
++    if (!lingering_count || info->bmiHeader.biBitCount != 32) return;
++    pthread_mutex_lock(&linger_mutex);
++    linger_purge();
++    for (i = lingering_count - 1; i >= 0; i--)
++    {
++        RECT r = lingering[i].rect, bitmap = { 0, 0, width, height };
++        BOOL drawn = FALSE;
++        int x, y;
++
++        if (lingering[i].window != window) continue;
++        OffsetRect(&r, -surface_rect->left, -surface_rect->top);
++        if (!intersect_rect(&r, &r, dirty) || !intersect_rect(&r, &r, &bitmap)) continue;
++        /* every 4th pixel of every 4th row is plenty to see a page drawn */
++        for (y = r.top; y < r.bottom && !drawn; y += 4)
++        {
++            int row = info->bmiHeader.biHeight < 0 ? y : height - 1 - y;
++            const UINT *p = (const UINT *)((const char *)bits + (size_t)row * stride);
++            for (x = r.left; x < r.right; x += 4)
++                if (p[x] & 0x00ffffff) { drawn = TRUE; break; }
++        }
++        if (!drawn) continue;
++        ended[count++] = lingering[i].view;
++        lingering[i] = lingering[--lingering_count];
++    }
++    pthread_mutex_unlock(&linger_mutex);
++    for (i = 0; i < count; i++)
++    {
++        TRACE("view %p: GDI drew over it\n", ended[i]);
++        macdrv_set_view_hidden(ended[i], TRUE);
++    }
++}
++
+ static void macdrv_client_surface_detach(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+@@ -1330,8 +1517,33 @@
+             release_win_data(data);
+         }
+ 
+-        macdrv_dispose_view(surface->cocoa_view);
+-        if (was_current && surface->shown) clear_under_client_view(client->hwnd);
++        if (was_current && surface->shown)
++        {
++            /* the swap chain went with its window still shown (a document closed, or one
++             * that re-creates its swap chain): keep its last frame like a hidden one */
++            HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++            macdrv_window window = NULL;
++            RECT rect;
++
++            NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
++            NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
++            if (toplevel != hwnd && (data = get_win_data(toplevel)))
++            {
++                OffsetRect(&rect, data->rects.client.left - data->rects.visible.left, data->rects.client.top - data->rects.visible.top);
++                window = data->cocoa_window;
++                release_win_data(data);
++            }
++            clear_under_client_view(hwnd);
++            if (window && linger_start(window, surface->cocoa_view, &rect))
++                macdrv_dispose_view_later(surface->cocoa_view, linger_ms() + 200);
++            else
++                macdrv_dispose_view(surface->cocoa_view);
++        }
++        else
++        {
++            linger_cancel(surface->cocoa_view);
++            macdrv_dispose_view(surface->cocoa_view);
++        }
+         surface->shown = 0;
+     }
+ }
+@@ -1399,6 +1611,7 @@
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+     HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
+     struct macdrv_win_data *data;
++    macdrv_window window;
+     BOOL current = FALSE;
+     RECT rect;
+ 
+@@ -1414,20 +1627,42 @@
+         current = data->client_view == surface->cocoa_view;
+         release_win_data(data);
+     }
++    NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
++    NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
++
++    window = NULL;
++    if ((data = get_win_data(toplevel)))
++    {
++        OffsetRect(&rect, data->rects.client.left - data->rects.visible.left, data->rects.client.top - data->rects.visible.top);
++        window = data->cocoa_window;
++        release_win_data(data);
++    }
++
+     if (current)
+     {
+         BOOL visible = NtUserIsWindowVisible(hwnd);
+         TRACE("hwnd %p view %p %s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden");
+-        macdrv_set_view_hidden(surface->cocoa_view, !visible);
+-        if (surface->shown && !visible) clear_under_client_view(hwnd);
++        if (visible)
++        {
++            linger_cancel(surface->cocoa_view);
++            macdrv_set_view_hidden(surface->cocoa_view, FALSE);
++        }
++        else if (surface->shown)
++        {
++            /* gone just now: paint black underneath, but keep its last frame on screen */
++            clear_under_client_view(hwnd);
++            if (toplevel == hwnd || !linger_start(window, surface->cocoa_view, &rect))
++                macdrv_set_view_hidden(surface->cocoa_view, TRUE);
++        }
++        else if (!is_lingering(surface->cocoa_view))
++            macdrv_set_view_hidden(surface->cocoa_view, TRUE);
+         surface->shown = visible;
+     }
+ 
+-    NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
+-    NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
++    /* a lingering view keeps its place and its last clipping (a hidden window's is empty) */
++    if (is_lingering(surface->cocoa_view)) return;
+ 
+     if (!(data = get_win_data(toplevel))) return;
+-    OffsetRect(&rect, data->rects.client.left - data->rects.visible.left, data->rects.client.top - data->rects.visible.top);
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+     release_win_data(data);
+@@ -1442,6 +1677,22 @@
+     struct macdrv_win_data *data;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
++
++    if (lingering_count && NtUserIsWindowVisible(client->hwnd))
++    {
++        HWND toplevel = NtUserGetAncestor(client->hwnd, GA_ROOT);
++        RECT rect;
++
++        NtUserGetClientRect(client->hwnd, &rect, NtUserGetWinMonitorDpi(client->hwnd, MDT_RAW_DPI));
++        NtUserMapWindowPoints(client->hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
++        if ((data = get_win_data(toplevel)))
++        {
++            macdrv_window window = data->cocoa_window;
++            OffsetRect(&rect, data->rects.client.left - data->rects.visible.left, data->rects.client.top - data->rects.visible.top);
++            release_win_data(data);
++            linger_end_for_present(window, surface->cocoa_view, &rect);
++        }
++    }
+ 
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+     if (data->client_view != surface->cocoa_view)
+@@ -1497,8 +1748,11 @@
+             replacing = data->client_view != NULL;
+             release_win_data(data);
+         }
++        /* A Direct3D-on-Metal view also waits for its first frame when there is nothing
++         * to replace: shown at once, it was a black rectangle over the previous document
++         * tab (still on screen, see "Lingering views") until that frame arrived. */
+         if (replacing) surface->replaces_view = 1;
+-        else macdrv_client_surface_present(&surface->client, 0);
++        else if (!defer) macdrv_client_surface_present(&surface->client, 0);
+     }
+ 
+     return surface;
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -94,6 +94,7 @@
+ 
+     macdrv_window_set_color_image(surface->window, image, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
+     CGImageRelease(image);
++    macdrv_lingering_flush(surface->window, rect, dirty, color_info, color_bits);
+ 
+     if (shape_changed)
+     {
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -215,6 +215,8 @@
+ }
+ 
+ extern struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd);
++extern void macdrv_lingering_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
++                                   const BITMAPINFO *info, const void *bits);
+ extern struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd);
+ extern BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface);
+ 
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -377,6 +377,7 @@
+     WineMetalView *_metalView;
+ 
+ @public void *d3dmetal_client_surface;   /* CW HACK 22435 */
++@public NSUInteger hideGeneration;  /* changed by every hide or show; a delayed hide only applies if unchanged */
+ }
+ 
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -1050,7 +1051,9 @@
+         layer.device = _device;
+         layer.framebufferOnly = YES;
+         layer.magnificationFilter = kCAFilterNearest;
+-        layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
++        /* no background: until its first frame the layer shows what is under it (the
++           previous document tab's last picture) rather than a black rectangle */
++        layer.backgroundColor = NULL;
+         layer.contentsScale = retina_on ? 2.0 : 1.0;
+         return layer;
+     }
+@@ -4016,6 +4019,14 @@
+  *
+  * Destroys a view previously returned by macdrv_create_view.
+  */
++/* Dispose of a view after ms milliseconds; it stays where it is until then. */
++void macdrv_dispose_view_later(macdrv_view v, int ms)
++{
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++        macdrv_dispose_view(v);
++    });
++}
++
+ void macdrv_dispose_view(macdrv_view v)
+ {
+ @autoreleasepool
+@@ -4192,6 +4203,35 @@
+ /***********************************************************************
+  *              macdrv_set_view_hidden
+  */
++static NSUInteger next_hide_generation(WineContentView* view)
++{
++    return ++view->hideGeneration;
++}
++
++static NSUInteger current_hide_generation(WineContentView* view)
++{
++    return view->hideGeneration;
++}
++
++/* Hide a view after ms milliseconds unless it is hidden or shown again before then. */
++void macdrv_set_view_hidden_unless_changed(macdrv_view v, int ms)
++{
++    WineContentView* view = (WineContentView*)v;
++
++    [view retain];
++    OnMainThreadAsync(^{
++        NSUInteger gen = next_hide_generation(view);
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++            if (current_hide_generation(view) == gen)
++            {
++                [view setHidden:YES];
++                [(WineWindow*)view.window updateForGLSubviews];
++            }
++            [view release];
++        });
++    });
++}
++
+ void macdrv_set_view_hidden(macdrv_view v, bool hidden)
+ {
+ @autoreleasepool
+@@ -4199,6 +4239,7 @@
+     WineContentView* view = (WineContentView*)v;
+ 
+     OnMainThreadAsync(^{
++        next_hide_generation(view);
+         [view setHidden:hidden];
+         [(WineWindow*)view.window updateForGLSubviews];
+     });
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -561,6 +561,8 @@
+ extern void macdrv_set_view_visible_region(macdrv_view v, const CGRect *rects, int count);
+ extern void macdrv_view_release_metal_view_later(macdrv_metal_view v);
+ extern void macdrv_set_view_hidden_later(macdrv_view v, int ms);
++extern void macdrv_set_view_hidden_unless_changed(macdrv_view v, int ms);
++extern void macdrv_dispose_view_later(macdrv_view v, int ms);
+ extern void macdrv_add_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern void macdrv_remove_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern macdrv_metal_device macdrv_create_metal_device(void);
