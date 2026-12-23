@@ -55,6 +55,8 @@ check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden
 check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
 check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
+check "Mac shortcuts switch"                    "^shortcuts=mac"        /bin/sh -c "'$E' shortcuts mac >/dev/null; '$E' status"
+[ "$windows" = 1 ] || "$E" shortcuts windows >/dev/null    # the window tests below use them first
 check "separate Altium Designer app (own name, Altium Launcher's Wine)" "altium_app_state=current" /bin/sh -c "
   '$E' app >/dev/null && '$E' status && /usr/bin/defaults read '$ALTIUM_LAUNCHER_APPS_DIR/Altium Designer.app/Contents/Info' CFBundleName"
 
@@ -80,6 +82,14 @@ if [ "$windows" = 1 ]; then
     for i in \$(seq 1 30); do grep -q 'main window' '$BUILDROOT/quit.out' 2>/dev/null && break; sleep 0.5; done
     sleep 1; printf '100 key 12 8 q\\n' > '$BUILDROOT/quit-keys.txt'
     for i in \$(seq 1 30); do grep -q -E 'exiting|timed out' '$BUILDROOT/quit.out' && break; sleep 0.5; done; cat '$BUILDROOT/quit.out'"
+  # Mac shortcuts are on (set above): Command-S (key 1) is Ctrl-S; Command-Shift-Z (key 6) is Redo, Ctrl-Y (patch 46)
+  check "Mac shortcuts: Command is Ctrl, Command-Shift-Z is Ctrl-Y (patch 46)" "KEY Ctrl\+S .*KEY Ctrl\+Y " /bin/sh -c "
+    rm -f '$BUILDROOT/keys.out'
+    ( cd '$P' && WINE_MAC_TEST_MOUSE='$BUILDROOT/keys.txt' '$E' run 'C:\\probes\\key_log_probe.exe' 6 > '$BUILDROOT/keys.out' 2>&1 & )
+    for i in \$(seq 1 30); do grep -q ready '$BUILDROOT/keys.out' 2>/dev/null && break; sleep 0.5; done
+    sleep 1; printf '100 key 1 8 s\\n' > '$BUILDROOT/keys.txt'; sleep 1; printf '100 key 6 10 Z\\n' > '$BUILDROOT/keys.txt'
+    sleep 5; tr '\\n' ' ' < '$BUILDROOT/keys.out'"
+  "$E" shortcuts windows >/dev/null
   check "floating panel: left edge resizes (patch 25)"  "nc left down +10"  env ALTIUM_WINE_WORK="$BUILDROOT" "$proj/env/edge_resize_test.sh" selftest
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
@@ -101,6 +111,13 @@ if [ "$windows" = 1 ]; then
       '$E' install '$setup' >/dev/null 2>&1 &
       sleep 40; ( cd '$P' && '$E' run 'C:\\probes\\windows_all.exe' ); '$E' stop >/dev/null; wait"
   fi
+fi
+# Uninstall ends Wine and names what the set-up window would move to the Trash. It removes
+# nothing here: the caches it clears are skipped when the data folder is not the account's own.
+if ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
+  check "uninstall names the app, the data folder and the logs" \
+    "trash=.*/apps/Altium Designer\.app trash=.*/selftest-home trash=.*/selftest-home/logs" \
+    /bin/sh -c "'$E' uninstall | grep '^trash=' | tr '\n' ' '"
 fi
 cleanup
 if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; fi

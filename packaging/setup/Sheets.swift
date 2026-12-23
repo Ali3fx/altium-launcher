@@ -28,20 +28,45 @@ struct SettingsSheet: View {
                 } header: { Text("Altium Designer") }
 
                 Section {
-                    Picker("Resolution", selection: Binding(get: { s.scale }, set: { model.setScale($0) })) {
-                        Text("Sharp (Retina)").tag(2)
-                        Text("Standard").tag(1)
+                    HStack(spacing: 10) {
+                        Text("Resolution")
+                        Spacer()
+                        if case .scale = model.applying { ProgressView().controlSize(.small) }
+                        Picker("Resolution", selection: Binding(get: { model.shownScale }, set: { model.setScale($0) })) {
+                            Text("Sharp (Retina)").tag(2)
+                            Text("Standard").tag(1)
+                        }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize().tint(Style.accent)
+                        .disabled(!model.idle || !hasEnvironment)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(!model.idle || !hasEnvironment)
                 } header: { Text("Display") } footer: {
                     Text("Sharp draws Altium at the full resolution of a Retina screen. Standard is for screens that are not Retina. Takes effect the next time Altium starts.")
                         .font(Style.font(11.5)).foregroundStyle(.secondary)
                 }
 
                 Section {
-                    Toggle("Use a 3Dconnexion SpaceMouse", isOn: Binding(get: { s.spaceMouseOn }, set: { model.setSpaceMouse($0) }))
-                        .disabled(!model.idle || !hasEnvironment || !s.spaceMouseAvailable || !s.spaceMouseDriver)
+                    HStack(spacing: 10) {
+                        Text("Use Mac shortcuts")
+                        Spacer()
+                        if case .macShortcuts = model.applying { ProgressView().controlSize(.small) }
+                        Toggle("Use Mac shortcuts", isOn: Binding(get: { model.shownMacShortcuts }, set: { model.setMacShortcuts($0) }))
+                            .labelsHidden().tint(Style.accent)
+                            .disabled(!model.idle || !hasEnvironment)
+                    }
+                } header: { Text("Keyboard") } footer: {
+                    Text("Command works as Ctrl in Altium, so Command-S saves. The left Option key becomes Alt; the right one still types special characters. Takes effect the next time Altium starts.")
+                        .font(Style.font(11.5)).foregroundStyle(.secondary)
+                }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Text("Use a 3Dconnexion SpaceMouse")
+                        Spacer()
+                        if case .spaceMouse = model.applying { ProgressView().controlSize(.small) }
+                        Toggle("Use a 3Dconnexion SpaceMouse", isOn: Binding(get: { model.shownSpaceMouse }, set: { model.setSpaceMouse($0) }))
+                            .labelsHidden().tint(Style.accent)
+                            .disabled(!model.idle || !hasEnvironment || !s.spaceMouseAvailable || !s.spaceMouseDriver)
+                    }
                 } header: { Text("SpaceMouse") } footer: {
                     Text(s.spaceMouseDriver
                          ? "Passes your SpaceMouse to Altium’s 3D view through 3Dconnexion’s driver for macOS."
@@ -57,6 +82,11 @@ struct SettingsSheet: View {
                         Button("Stop Windows Processes…", role: .destructive) { confirmStop() }
                             .disabled(!model.idle || !hasEnvironment)
                     }
+                    HStack {
+                        Text("Remove Altium Designer from this Mac")
+                        Spacer()
+                        Button("Uninstall…", role: .destructive) { confirmUninstall() }.disabled(!model.idle)
+                    }
                 } header: { Text("Windows environment") } footer: {
                     Text(model.chore != .none ? model.note
                          : "Re-apply Settings restores what this app sets up (Windows version, graphics, Altium’s browser). Stop ends everything running in the environment, Altium included.")
@@ -64,9 +94,57 @@ struct SettingsSheet: View {
                 }
             }
             .formStyle(.grouped)
-            .tint(Style.accent)
         }
-        .frame(width: Style.sheetWidth, height: 620)
+        // On a small screen the sheet is shorter and its contents scroll.
+        .frame(width: Style.sheetWidth, height: min(820, (NSScreen.main?.visibleFrame.height ?? 900) - 70))
+    }
+
+    /// Asks before uninstalling, with what goes and what stays. Everything goes to the
+    /// Trash, so nothing is lost until the user empties it.
+    private func confirmUninstall() {
+        if model.status.running {
+            let alert = NSAlert()
+            alert.messageText = "Quit Altium Designer first"
+            alert.informativeText = "Save your work and quit Altium Designer, then choose Uninstall again."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+        let (alert, launcher, installer) = SettingsSheet.uninstallAlert(installer: model.foundInstaller)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.uninstall(launcherToo: launcher.state == .on,
+                        installer: installer?.state == .on ? model.foundInstaller : nil)
+    }
+
+    /// The question, with a tick box for this app and one for the installer if there is one.
+    static func uninstallAlert(installer found: URL?) -> (NSAlert, NSButton, NSButton?) {
+        let alert = NSAlert()
+        alert.messageText = "Uninstall Altium Designer?"
+        alert.informativeText = "Altium Designer, its Windows environment, its settings and the logs move to the Trash. "
+            + "So does anything you saved inside Altium’s C: drive, such as Public Documents. "
+            + "Files in your Mac’s own folders, like Documents, stay where they are.\n\n"
+            + "You can take everything back out of the Trash until you empty it."
+        alert.alertStyle = .warning
+        let launcher = NSButton(checkboxWithTitle: "Also remove Altium Launcher", target: nil, action: nil)
+        launcher.state = .on
+        let boxes = NSStackView(views: [launcher])
+        boxes.orientation = .vertical
+        boxes.alignment = .leading
+        boxes.spacing = 6
+        var installer: NSButton? = nil
+        if let found {
+            let box = NSButton(checkboxWithTitle: "Also remove the installer (\(found.lastPathComponent))", target: nil, action: nil)
+            box.state = .on
+            box.lineBreakMode = .byTruncatingMiddle
+            boxes.addArrangedSubview(box)
+            installer = box
+        }
+        boxes.setFrameSize(boxes.fittingSize)
+        alert.accessoryView = boxes
+        alert.addButton(withTitle: "Uninstall")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        return (alert, launcher, installer)
     }
 
     private func confirmStop() {
@@ -140,7 +218,7 @@ struct HelpSheet: View {
                     item("Something looks wrong or Altium closes.",
                          "Each start writes a log file. Open the log folder from Activity and include the newest altium-….log when you report it.")
                     item("How do I remove everything?",
-                         "Quit Altium, move Altium Launcher and Altium Designer from Applications to the Trash, then remove the folders below. This deletes Altium and everything saved inside its C: drive.") {
+                         "Quit Altium and choose Settings › Uninstall. Altium Designer, its Windows environment and the logs move to the Trash, with everything saved inside Altium’s C: drive, and Altium Launcher too if you like. These are the folders it removes.") {
                         HStack {
                             Button("Show Data Folder") { model.reveal(model.status.data) }.disabled(model.status.data.isEmpty)
                             Button("Show Log Folder") { model.reveal(model.status.logs) }.disabled(model.status.logs.isEmpty)
@@ -194,10 +272,11 @@ struct AboutSheet: View {
                         .controlSize(.small)
                     }
                 }
+                SupportCard()
             }
             .padding(.horizontal, 28).padding(.bottom, 24)
             Spacer(minLength: 0)
         }
-        .frame(width: Style.sheetWidth, height: 560)
+        .frame(width: Style.sheetWidth, height: 650)
     }
 }

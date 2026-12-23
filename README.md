@@ -44,9 +44,16 @@ made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall
 - **Behaves like a Mac app when things go wrong.** If Altium crashes, a Mac alert offers the log
   instead of Wine's crash dialog; opened from the disk image, Altium Launcher offers to move itself
   to Applications.
+- **Mac shortcuts, if you want them.** Command-Z, X, C, V and A always work, and
+  Command-Shift-Z redoes. With **Use Mac shortcuts** on in Settings, Command acts as Ctrl
+  everywhere in Altium (Command-S saves) and the left Option key is Alt.
 - **Fast drawing.** Schematic, PCB and 3D views use Direct3D 11 and Direct2D on Metal.
+- **Calm windows.** Start-up, tab switches and panels keep their picture until the new one is
+  drawn, instead of flashing black or white.
 - **3Dconnexion SpaceMouse** support through 3DxWare for macOS.
-- **Settings in one place:** updating Altium, display scaling, SpaceMouse, logs and maintenance.
+- **Settings in one place:** updating Altium, display scaling, keyboard shortcuts, SpaceMouse,
+  logs, maintenance, and **Uninstall**, which moves Altium, its environment and the logs to the
+  Trash.
 - **Update checks** against this project's releases (Altium Launcher › Check for Updates…).
 
 ## Install
@@ -58,7 +65,8 @@ made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall
    **System Settings › Privacy & Security** and click **Open Anyway**.
 3. Follow the window. altium.com hands out the installer only after you sign in, so the window
    opens the download page; Altium's installer then signs you in and downloads the program
-   (several GB).
+   (several GB). Altium's offline package is untested: unpack it and pick its `Installer.exe`
+   with **Choose Installer…**.
 4. Open **Altium Designer** from Applications. Use Altium Launcher for settings and updates.
 
 **Requirements:** an Apple Silicon Mac, macOS 15 or later, about 10 GB of free disk space, and your
@@ -68,7 +76,9 @@ macOS versions are untried.
 **Where things are:** the Windows environment and Altium live in
 `~/Library/Application Support/Altium Launcher` (Altium's C: drive is `prefix/drive_c`), logs in
 `~/Library/Logs/Altium Launcher`. To update, replace the app; your environment and Altium stay.
-To remove everything, quit Altium, move both apps to the Trash and delete those two folders.
+To remove everything, quit Altium and choose **Settings › Uninstall…**: the Altium Designer app,
+those two folders and, if you like, Altium Launcher itself move to the Trash (so does anything
+saved inside Altium's C: drive; files in your Mac's own folders stay).
 
 ## Status
 
@@ -87,6 +97,8 @@ Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 | Opening Altium's files from the Finder | patch 40 |
 | ⌘Q, Quit in the menu and the Dock | patch 41 |
 | Switching document tabs without a black flash: the old picture stays until the new one is drawn | patch 43 |
+| Start-up without a white or half-drawn window; panels and tab switches without black | patches 44, 45 |
+| Command as Ctrl (optional), Command-Shift-Z as Redo | Settings › Use Mac shortcuts; patch 46 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
@@ -177,6 +189,15 @@ runner (Actions › Release build › Run workflow).
 | 41 | quitting from the Mac (⌘Q, the menu, the Dock) closes the main windows like their close buttons, instead of ending a Windows session and terminating (`WINE_MAC_QUIT_CLOSES_WINDOWS`) |
 | 42 | test aid: key presses carry their characters and Command keys go to the menus first, so ⌘Q can be tested |
 | 43 | a Direct3D view that goes away (tab switched, swap chain released) keeps its last frame on screen until the next view presents or GDI draws there; new views wait for their first frame (`WINE_MAC_LINGER_MS`, default 1500, 0 = off) |
+| 44 | a window that is maximized while it is being shown is maximized in one step, below the menu bar; an area whose drawing is paused (`WM_SETREDRAW`) keeps its picture (`WINE_MAC_KEEP_PAUSED`, 0 = off) |
+| 45 | a large child window that is hidden keeps its picture until what replaces it has been drawn and is still (compared by pixels; `WINE_MAC_HOLD_MS`, default 1500, 0 = off; `WINE_MAC_HOLD_LOG=1` logs each hold); a large main window can start under a plain curtain with a spinner until it is drawn (`WINE_MAC_STARTUP_CURTAIN_MS`, set by the launcher) |
+| 46 | Redo in the Mac Edit menu: Command-Shift-Z sends Ctrl-Y |
+
+## Support
+
+Altium Launcher is free and open source. If it is useful to you, you can support its development:
+
+<a href="https://buymeacoffee.com/ali3fx"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ali3fx-FFDD00?logo=buymeacoffee&logoColor=black" height="28"></a>
 
 ## Contributing
 

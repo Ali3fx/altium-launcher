@@ -1,0 +1,663 @@
+winemac: Maximize in one step, and keep a paused window's picture.
+
+Altium Designer's start-up and its document tab switches showed the window being built.
+
+Start-up: Altium shows its main window at its normal size and maximizes it straight
+after. The Mac title bar is taller than the Windows caption Wine sizes windows for, so
+Cocoa pushed the window down out of the menu bar, both as it was shown and once it was
+maximized. The first push was handled in the middle of the maximize (Altium looks at its
+message queue there) and put the window back at its normal size with the maximized
+style; Altium built its whole main window at that size and only maximized it 3.6 s
+later, followed by the second push and another full layout. Now a frame from before a
+maximize or restore is ignored until the window has been placed for it, and a window
+being maximized is placed where Cocoa keeps it (WINE_MAC_FIT_MAXIMIZED=0 turns that off).
+
+Tab switches: Altium pauses drawing of its panel docks (WM_SETREDRAW FALSE, which clears
+a window's visible style without hiding it), rebuilds the panels and resumes. Windows
+keeps the paused window's last picture on screen meanwhile; here the screen showed what
+was drawn there, black, then the panel filling in piece by piece. Now a layer over the
+paused window's part of the Mac window keeps its picture from when the pause began until
+the program has resumed and its repainting there has gone quiet (at most 1.5 s after it
+resumes, 6 s in all; WINE_MAC_KEEP_PAUSED=0 turns this off).
+
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -41,6 +41,10 @@
+ 
+ 
+ static pthread_mutex_t win_data_mutex;
++
++static int paused_count;   /* windows whose drawing the program paused, see paused_start() */
++static void paused_end(HWND hwnd);
++static void paused_forget_window(macdrv_window window);
+ static CFMutableDictionaryRef win_datas;
+ 
+ static unsigned int activate_on_focus_time;
+@@ -559,6 +563,7 @@
+ 
+     TRACE("win %p Cocoa win %p\n", data->hwnd, data->cocoa_window);
+ 
++    if (paused_count) paused_forget_window(data->cocoa_window);
+     macdrv_destroy_cocoa_window(data->cocoa_window);
+     data->cocoa_window = 0;
+     data->on_screen = FALSE;
+@@ -1872,6 +1877,7 @@
+ 
+     TRACE("%p\n", hwnd);
+ 
++    if (paused_count) paused_end(hwnd);
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     if (hwnd == get_capture()) macdrv_SetCapture(0, 0);
+@@ -1985,10 +1991,107 @@
+         NtUserGetWindowThread(hwnd, &procid);
+         if (procid != GetCurrentProcessId())
+             send_message(hwnd, WM_MACDRV_SET_WIN_REGION, 0, 0);
++    }
++}
++
++
++/***********************************************************************
++ *              Paused drawing (WM_SETREDRAW)
++ *
++ * WM_SETREDRAW FALSE clears a window's visible style without hiding it, so that a
++ * program can rebuild what is inside without it being drawn bit by bit; TRUE sets it
++ * again and the program repaints.  On Windows the screen keeps the window's old picture
++ * meanwhile.  Here the window's part of the Mac window keeps it (a layer with a copy of
++ * the pixels, see WineFrozenArea in cocoa_window.m) until the program has resumed and
++ * finished repainting.  Only child windows that were on screen; a style change of a
++ * window under a hidden parent (ShowWindow does that) is not a pause.
++ * WINE_MAC_KEEP_PAUSED=0 turns it off.
++ */
++#define MAX_PAUSED 16
++static struct { HWND hwnd; macdrv_window window; } paused[MAX_PAUSED];
++static pthread_mutex_t paused_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL keep_paused_enabled(void)
++{
++    static int on = -1;
++    if (on < 0)
++    {
++        const char *s = getenv("WINE_MAC_KEEP_PAUSED");
++        on = !(s && *s == '0');
++    }
++    return on;
++}
++
++static void paused_start(HWND hwnd)
++{
++    HWND parent = NtUserGetAncestor(hwnd, GA_PARENT), toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++    struct macdrv_win_data *data;
++    macdrv_window window = NULL;
++    RECT rect, bounds;
++    UINT dpi;
++    int i;
++
++    if (!parent || !toplevel || toplevel == hwnd || !NtUserIsWindowVisible(parent)) return;
++    dpi = NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI);
++    if (!NtUserGetWindowRect(hwnd, &rect, dpi)) return;
++    NtUserMapWindowPoints(0, toplevel, (POINT *)&rect, 2, dpi);
++    if (!(data = get_win_data(toplevel))) return;
++    if (data->cocoa_window && data->on_screen && !data->minimized)
++    {
++        OffsetRect(&rect, data->rects.client.left - data->rects.visible.left,
++                   data->rects.client.top - data->rects.visible.top);
++        SetRect(&bounds, 0, 0, data->rects.visible.right - data->rects.visible.left,
++                data->rects.visible.bottom - data->rects.visible.top);
++        if (intersect_rect(&rect, &rect, &bounds)) window = data->cocoa_window;
++    }
++    release_win_data(data);
++    if (!window) return;
++
++    pthread_mutex_lock(&paused_mutex);
++    for (i = 0; i < paused_count; i++) if (paused[i].hwnd == hwnd) break;
++    if (i == paused_count && paused_count < MAX_PAUSED) paused_count++;
++    if (i < paused_count)
++    {
++        paused[i].hwnd = hwnd;
++        paused[i].window = window;
++    }
++    pthread_mutex_unlock(&paused_mutex);
++    if (i >= MAX_PAUSED) return;
++
++    TRACE("hwnd %p paused, keeping %s of %p\n", hwnd, wine_dbgstr_rect(&rect), toplevel);
++    macdrv_window_freeze_area(window, (unsigned long)(ULONG_PTR)hwnd, cgrect_from_rect(rect), TRUE);
++}
++
++static void paused_end(HWND hwnd)
++{
++    macdrv_window window = NULL;
++    int i;
++
++    pthread_mutex_lock(&paused_mutex);
++    for (i = 0; i < paused_count; i++)
++    {
++        if (paused[i].hwnd != hwnd) continue;
++        window = paused[i].window;
++        paused[i] = paused[--paused_count];
++        break;
+     }
++    pthread_mutex_unlock(&paused_mutex);
++    if (!window) return;
++    TRACE("hwnd %p resumed\n", hwnd);
++    macdrv_window_freeze_area(window, (unsigned long)(ULONG_PTR)hwnd, CGRectZero, FALSE);
+ }
+ 
++/* the Mac window is going away */
++static void paused_forget_window(macdrv_window window)
++{
++    int i;
++    pthread_mutex_lock(&paused_mutex);
++    for (i = paused_count - 1; i >= 0; i--)
++        if (paused[i].window == window) paused[i] = paused[--paused_count];
++    pthread_mutex_unlock(&paused_mutex);
++}
+ 
++
+ /***********************************************************************
+  *              SetWindowStyle   (MACDRV.@)
+  *
+@@ -2001,12 +2104,25 @@
+     TRACE("hwnd %p offset %d styleOld 0x%08x styleNew 0x%08x\n", hwnd, offset, style->styleOld, style->styleNew);
+ 
+     if (hwnd == NtUserGetDesktopWindow()) return;
++
++    if (offset == GWL_STYLE && ((style->styleNew ^ style->styleOld) & WS_VISIBLE) &&
++        (style->styleNew & WS_CHILD) && keep_paused_enabled())
++    {
++        if (style->styleNew & WS_VISIBLE) paused_end(hwnd);
++        else paused_start(hwnd);
++    }
++
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     if (data->cocoa_window)
+     {
+         DWORD changed = style->styleNew ^ style->styleOld;
+ 
++        /* A maximize or restore has started (ShowWindow changes the style first, then
++           moves the window); see macdrv_window_frame_changed(). */
++        if (offset == GWL_STYLE && (changed & WS_MAXIMIZE))
++            data->maximize_pending = TRUE;
++
+         set_cocoa_window_properties(data);
+ 
+         if (offset == GWL_EXSTYLE && (changed & WS_EX_LAYERED)) /* changing WS_EX_LAYERED resets attributes */
+@@ -2041,6 +2157,18 @@
+ /***********************************************************************
+  *              ShowWindow   (MACDRV.@)
+  */
++/* WINE_MAC_FIT_MAXIMIZED=0 leaves maximized windows where Windows' metrics put them */
++static BOOL fit_maximized_title_bar(void)
++{
++    static int fit = -1;
++    if (fit < 0)
++    {
++        const char *s = getenv("WINE_MAC_FIT_MAXIMIZED");
++        fit = !(s && *s == '0');
++    }
++    return fit;
++}
++
+ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
+ {
+     struct macdrv_thread_data *thread_data = macdrv_thread_data();
+@@ -2057,6 +2185,25 @@
+         {
+             OffsetRect(rect, -32000 - rect->left, -32000 - rect->top);
+             swp &= ~(SWP_NOMOVE | SWP_NOCLIENTMOVE);
++        }
++        goto done;
++    }
++
++    /* Maximizing at the program's request: place the window where Cocoa will keep it, so
++       it is laid out once (see macdrv_fit_title_bar_below_menu_bar). */
++    if ((cmd == SW_MAXIMIZE || cmd == SW_SHOWMAXIMIZED) &&
++        (!thread_data->current_event || thread_data->current_event->window != data->cocoa_window) &&
++        !(swp & SWP_NOSIZE) && fit_maximized_title_bar())
++    {
++        RECT visible = visible_rect_from_window(&data->rects, *rect);
++        CGRect content = cgrect_from_rect(visible);
++
++        if (!IsRectEmpty(&visible) && macdrv_fit_title_bar_below_menu_bar(data->cocoa_window, &content))
++        {
++            RECT fitted = window_rect_from_visible(&data->rects, rect_from_cgrect(content));
++            TRACE("maximized %s -> %s, Mac title bar below the menu bar\n", wine_dbgstr_rect(rect),
++                  wine_dbgstr_rect(&fitted));
++            *rect = fitted;
+         }
+         goto done;
+     }
+@@ -2228,12 +2375,14 @@
+     unsigned int new_style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
+     struct window_rects old_rects;
+ 
++    if (paused_count && (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) paused_end(hwnd);
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     thread_data = macdrv_thread_data();
+ 
+     old_rects = data->rects;
+     data->rects = *new_rects;
++    data->maximize_pending = FALSE;
+ 
+     TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);
+@@ -2335,6 +2484,21 @@
+         return;
+     }
+ 
++    /* The program is maximizing or restoring the window, and this frame comes from
++       before: Cocoa moved the window as it was shown (its title bar under the menu
++       bar), and the event is handled while ShowWindow is still on its way to placing
++       the window, when the program looks at its message queue.  Applying it then put
++       the window back at its old size with the maximized style, and Altium Designer
++       did not maximize until it had built its whole main window (3.6 s later).  The
++       placement that follows sets the Cocoa frame anyway. */
++    if (data->maximize_pending && !event->window_frame_changed.in_resize && !data->drag_event)
++    {
++        TRACE("win %p ignoring Cocoa frame %s from before a maximize or restore\n", hwnd,
++              wine_dbgstr_cgrect(event->window_frame_changed.frame));
++        release_win_data(data);
++        return;
++    }
++
+     /* Get geometry */
+ 
+     TRACE("win %p/%p new Cocoa frame %s fullscreen %d in_resize %d\n", hwnd, data->cocoa_window,
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -194,6 +194,7 @@
+     unsigned int        per_pixel_alpha : 1;    /* is window using per-pixel alpha? */
+     unsigned int        minimized : 1;          /* is window minimized? */
+     unsigned int        fullscreen : 1;         /* is the window visible rect fullscreen? (unrelated to native AppKit/Cocoa fullscreen) */
++    unsigned int        maximize_pending : 1;   /* WS_MAXIMIZE changed; the window is not placed for it yet */
+ 
+     /* CW HACK 22435 */
+     CFMutableArrayRef   d3dmetal_client_surfaces;
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -378,6 +378,8 @@
+ 
+ @public void *d3dmetal_client_surface;   /* CW HACK 22435 */
+ @public NSUInteger hideGeneration;  /* changed by every hide or show; a delayed hide only applies if unchanged */
++    NSMutableArray* frozenAreas;   /* WineFrozenArea: parts showing their picture from before a WM_SETREDRAW pause */
++    BOOL frozenCheckScheduled;
+ }
+ 
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -478,6 +480,39 @@
+ @end
+ 
+ 
++/* A part of a window whose program paused its drawing (WM_SETREDRAW FALSE, which clears
++   the visible style of the child window that covers it) and rebuilds it.  Windows keeps
++   showing the paused window's last picture until the program has repainted it; the Mac
++   driver shows the window's pixels as they are drawn, so the part showed the rebuild:
++   black, then filling in piece by piece (Altium Designer pauses its panel docks for a
++   few seconds at each document tab switch).  A layer over the part shows the picture it
++   had when the pause began, until the program has resumed and its repainting of the part
++   has gone quiet. */
++#define FROZEN_MAX_SECONDS   6.0    /* longest a part is kept, paused or not */
++#define FROZEN_THAW_SECONDS  1.5    /* longest after the program resumes */
++#define FROZEN_QUIET_SECONDS 0.12   /* no new drawing in the part for this long: done */
++
++@interface WineFrozenArea : NSObject
++{
++@public
++    NSUInteger key;
++    CGRect rect;                    /* Wine pixels, relative to the content view */
++    CALayer* layer;
++    BOOL thawing;
++    CFAbsoluteTime deadline, lastDirty;
++}
++@end
++
++@implementation WineFrozenArea
++    - (void) dealloc
++    {
++        [layer removeFromSuperlayer];
++        [layer release];
++        [super dealloc];
++    }
++@end
++
++
+ @implementation WineContentView
+ 
+ @synthesize everHadGLContext = _everHadGLContext;
+@@ -502,6 +537,7 @@
+         [pendingGlContexts release];
+         CGImageRelease(colorImage);
+         CGImageRelease(shapeImage);
++        [frozenAreas release];
+         [super dealloc];
+     }
+ 
+@@ -548,34 +584,8 @@
+          * has to copy them.  That is also how Windows shows them (programs are
+          * not colour managed there) and how the Metal views beside them are
+          * shown.  WINE_MAC_SRGB_WINDOW_IMAGES=1 restores the conversion. */
+-        if (image)
+-        {
+-            static int convert = -1;
+-            CGColorSpaceRef windowSpace;
++        if (image) image = [self tagImageForWindow:image];
+ 
+-            CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
+-
+-            /* Only for opaque images.  A window with per-pixel alpha (a splash
+-             * screen, say) can hold pixels that are fully transparent yet have a
+-             * colour, which is not valid premultiplied data: the conversion drops
+-             * them, but composited directly they are added on top and show as
+-             * white lines.  Such windows are small and rare; they keep the
+-             * conversion, as do shaped windows. */
+-            if (convert < 0) convert = getenv("WINE_MAC_SRGB_WINDOW_IMAGES") != NULL;
+-            if (!convert && !shapeImage &&
+-                (alpha == kCGImageAlphaNoneSkipFirst || alpha == kCGImageAlphaNoneSkipLast || alpha == kCGImageAlphaNone) &&
+-                (windowSpace = [[window colorSpace] CGColorSpace]) &&
+-                CGColorSpaceGetModel(windowSpace) == kCGColorSpaceModelRGB)
+-            {
+-                CGImageRef tagged = CGImageCreateCopyWithColorSpace(image, windowSpace);
+-                if (tagged)
+-                {
+-                    CGImageRelease(image);
+-                    image = tagged;
+-                }
+-            }
+-        }
+-
+         if (image)
+         {
+             layer.position = surfaceRect.origin;
+@@ -590,12 +600,185 @@
+             {
+                 window.shapeChangedSinceLastDraw = FALSE;
+                 [window invalidateShadow];
++            }
++        }
++    }
++
++    /* Takes the image and returns it, or a copy in the window's colour space (see updateLayer). */
++    - (CGImageRef) tagImageForWindow:(CGImageRef)image
++    {
++        static int convert = -1;
++        CGColorSpaceRef windowSpace;
++        CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
++
++        /* Only for opaque images.  A window with per-pixel alpha (a splash
++         * screen, say) can hold pixels that are fully transparent yet have a
++         * colour, which is not valid premultiplied data: the conversion drops
++         * them, but composited directly they are added on top and show as
++         * white lines.  Such windows are small and rare; they keep the
++         * conversion, as do shaped windows. */
++        if (convert < 0) convert = getenv("WINE_MAC_SRGB_WINDOW_IMAGES") != NULL;
++        if (!convert && !shapeImage &&
++            (alpha == kCGImageAlphaNoneSkipFirst || alpha == kCGImageAlphaNoneSkipLast || alpha == kCGImageAlphaNone) &&
++            (windowSpace = [[[self window] colorSpace] CGColorSpace]) &&
++            CGColorSpaceGetModel(windowSpace) == kCGColorSpaceModelRGB)
++        {
++            CGImageRef tagged = CGImageCreateCopyWithColorSpace(image, windowSpace);
++            if (tagged)
++            {
++                CGImageRelease(image);
++                image = tagged;
+             }
+         }
++        return image;
+     }
+ 
++    - (WineFrozenArea*) frozenAreaForKey:(NSUInteger)key
++    {
++        for (WineFrozenArea* area in frozenAreas)
++            if (area->key == key) return area;
++        return nil;
++    }
++
++    /* A copy of what the part shows now: the pixels are the program's, drawn into while
++       it works, so they are copied, not referenced. */
++    - (CGImageRef) newSnapshotOfRect:(CGRect*)rect
++    {
++        CGRect surface = cgrect_win_from_mac(surfaceRect), px = *rect;
++        CGImageRef sub, copy;
++        CGContextRef context;
++        size_t width, height;
++
++        if (!colorImage) return NULL;
++        px.origin.x -= surface.origin.x;
++        px.origin.y -= surface.origin.y;
++        px = CGRectIntegral(CGRectIntersection(px, CGRectMake(0, 0, CGImageGetWidth(colorImage), CGImageGetHeight(colorImage))));
++        if (CGRectIsEmpty(px) || !(sub = CGImageCreateWithImageInRect(colorImage, px))) return NULL;
++        width = CGImageGetWidth(sub);
++        height = CGImageGetHeight(sub);
++        context = CGBitmapContextCreate(NULL, width, height, 8, 0, CGImageGetColorSpace(sub),
++                                        kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
++        copy = NULL;
++        if (context)
++        {
++            CGContextSetBlendMode(context, kCGBlendModeCopy);
++            CGContextDrawImage(context, CGRectMake(0, 0, width, height), sub);
++            copy = CGBitmapContextCreateImage(context);
++            CGContextRelease(context);
++        }
++        CGImageRelease(sub);
++        if (!copy) return NULL;
++        px.origin.x += surface.origin.x;
++        px.origin.y += surface.origin.y;
++        *rect = px;
++        return [self tagImageForWindow:copy];
++    }
++
++    - (void) freezeArea:(CGRect)rect key:(NSUInteger)key
++    {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        WineFrozenArea* area = [self frozenAreaForKey:key];
++        CALayer* root = [self layer];
++        CGImageRef snapshot;
++
++        if (area)   /* paused again before it was shown: keep the older picture */
++        {
++            area->thawing = NO;
++            area->deadline = now + FROZEN_MAX_SECONDS;
++            return;
++        }
++        if (!root || [(WineWindow*)[self window] contentView] != self) return;
++        if (!(snapshot = [self newSnapshotOfRect:&rect])) return;
++
++        area = [[WineFrozenArea alloc] init];
++        area->key = key;
++        area->rect = rect;
++        area->deadline = now + FROZEN_MAX_SECONDS;
++        area->layer = [[CALayer alloc] init];
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        area->layer.contentsScale = root.contentsScale;
++        area->layer.frame = NSRectToCGRect([self convertRectToLayer:NSRectFromCGRect(cgrect_mac_from_win(rect))]);
++        area->layer.contents = (id)snapshot;
++        [root insertSublayer:area->layer atIndex:0];   /* below the Metal and OpenGL views */
++        [CATransaction commit];
++        CGImageRelease(snapshot);
++
++        if (!frozenAreas) frozenAreas = [[NSMutableArray alloc] init];
++        [frozenAreas addObject:area];
++        [area release];
++        [self scheduleFrozenAreaCheck];
++    }
++
++    - (void) thawArea:(NSUInteger)key
++    {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        WineFrozenArea* area = [self frozenAreaForKey:key];
++
++        if (!area || area->thawing) return;
++        area->thawing = YES;
++        area->lastDirty = now;
++        area->deadline = MIN(area->deadline, now + FROZEN_THAW_SECONDS);
++        [self scheduleFrozenAreaCheck];
++    }
++
++    - (void) noteDrawingInRect:(CGRect)dirty
++    {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        for (WineFrozenArea* area in frozenAreas)
++            if (area->thawing && CGRectIntersectsRect(area->rect, dirty)) area->lastDirty = now;
++    }
++
++    - (void) checkFrozenAreas
++    {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        NSMutableArray* done = nil;
++
++        for (WineFrozenArea* area in frozenAreas)
++        {
++            if (now >= area->deadline || (area->thawing && now - area->lastDirty >= FROZEN_QUIET_SECONDS))
++            {
++                if (!done) done = [NSMutableArray array];
++                [done addObject:area];
++            }
++        }
++        if (!done) return;
++
++        /* the window's own picture is brought up to date in the same transaction */
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        [self setNeedsDisplay:YES];
++        [self displayIfNeeded];
++        for (WineFrozenArea* area in done) [area->layer removeFromSuperlayer];
++        [frozenAreas removeObjectsInArray:done];
++        [CATransaction commit];
++    }
++
++    - (void) scheduleFrozenAreaCheck
++    {
++        if (frozenCheckScheduled) return;
++        frozenCheckScheduled = YES;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++            frozenCheckScheduled = NO;
++            [self checkFrozenAreas];
++            if ([frozenAreas count]) [self scheduleFrozenAreaCheck];
++        });
++    }
++
++    - (void) removeFrozenAreas
++    {
++        if (![frozenAreas count]) return;
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        for (WineFrozenArea* area in frozenAreas) [area->layer removeFromSuperlayer];
++        [frozenAreas removeAllObjects];
++        [CATransaction commit];
++    }
++
+     - (void) setSurfaceRect:(CGRect)rect
+     {
++        /* a new surface (the window was resized): the kept pictures no longer fit */
++        if (!CGRectEqualToRect(rect, surfaceRect)) [self removeFrozenAreas];
+         surfaceRect = rect;
+     }
+ 
+@@ -3777,7 +3960,56 @@
+         frame = [window contentRectForFrameRect:[window wine_fractionalFrame]];
+         [[WineApplicationController sharedController] flipRect:&frame];
+         *out_frame = cgrect_win_from_mac(NSRectToCGRect(frame));
++    });
++}
++
++/***********************************************************************
++ *              macdrv_fit_title_bar_below_menu_bar
++ *
++ * A maximized window fills the screen's work area, but Wine sizes it for a Windows
++ * caption, which is shorter than the Mac title bar that replaces it, so the title bar
++ * would reach into the menu bar.  Cocoa does not allow that: as the window is shown or
++ * moved there it pushes it down and tells Wine, which resizes the window a second time,
++ * and the program lays itself out twice (Altium Designer, at every start).  Moves the top
++ * of the content rect (Wine's visible rect) down to where Cocoa would put it, keeping its
++ * bottom.  Returns whether it moved.
++ */
++int macdrv_fit_title_bar_below_menu_bar(macdrv_window w, CGRect* content)
++{
++    WineWindow* window = (WineWindow*)w;
++    __block int moved = 0;
++
++    OnMainThread(^{
++        WineApplicationController* controller = [WineApplicationController sharedController];
++        NSRect rect = NSRectFromCGRect(cgrect_mac_from_win(*content)), frame, best = NSZeroRect;
++        NSScreen* screen;
++        CGFloat area = 0, excess;
++
++        if (!([window styleMask] & NSWindowStyleMaskTitled)) return;
++        [controller flipRect:&rect];
++        frame = [window frameRectForContentRect:rect];
++        for (screen in [NSScreen screens])
++        {
++            NSRect overlap = NSIntersectionRect(frame, [screen frame]);
++            if (NSWidth(overlap) * NSHeight(overlap) > area)
++            {
++                area = NSWidth(overlap) * NSHeight(overlap);
++                best = [screen visibleFrame];
++            }
++        }
++        if (area <= 0) return;
++        excess = NSMaxY(frame) - NSMaxY(best);
++        /* only the small difference between the two title bars, and only if the
++           window is otherwise within the work area */
++        if (excess <= 0 || excess > NSHeight(frame) - NSHeight(rect) || NSMaxY(rect) > NSMaxY(best)) return;
++        if (NSHeight(rect) - excess < NSHeight(best) / 2) return;
++        rect.size.height -= excess;
++        [controller flipRect:&rect];
++        *content = cgrect_win_from_mac(NSRectToCGRect(rect));
++        moved = 1;
+     });
++
++    return moved;
+ }
+ 
+ /***********************************************************************
+@@ -3836,9 +4068,36 @@
+         [view setColorImage:image];
+         [view setSurfaceRect:cgrect_mac_from_win(rect)];
+         [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
++        if ([view isKindOfClass:[WineContentView class]]) [view noteDrawingInRect:dirty];
+ 
+         CGImageRelease(image);
+     });
++}
++}
++
++
++/***********************************************************************
++ *              macdrv_window_freeze_area
++ *
++ * Keeps a part of the window showing its current picture while the program has paused
++ * drawing there (freeze), or lets it show the program's drawing again once that has
++ * gone quiet (thaw).  rect is in Wine pixels, relative to the window's content.
++ */
++void macdrv_window_freeze_area(macdrv_window w, unsigned long key, CGRect rect, int freeze)
++{
++@autoreleasepool
++{
++    WineWindow* window = (WineWindow*)w;
++
++    /* at once when freezing: the program is about to draw over what is to be kept */
++    void (^block)(void) = ^{
++        WineContentView* view = [window contentView];
++        if (![view isKindOfClass:[WineContentView class]]) return;
++        if (freeze) [view freezeArea:rect key:key];
++        else [view thawArea:key];
++    };
++    if (freeze) OnMainThread(block);
++    else OnMainThreadAsync(block);
+ }
+ }
+ 
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -543,6 +543,8 @@
+ extern void macdrv_hide_cocoa_window(macdrv_window w);
+ extern void macdrv_set_cocoa_window_frame(macdrv_window w, const CGRect* new_frame);
+ extern void macdrv_get_cocoa_window_frame(macdrv_window w, CGRect* out_frame);
++extern int macdrv_fit_title_bar_below_menu_bar(macdrv_window w, CGRect* content);
++extern void macdrv_window_freeze_area(macdrv_window w, unsigned long key, CGRect rect, int freeze);
+ extern void macdrv_set_cocoa_parent_window(macdrv_window w, macdrv_window parent);
+ extern void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, CGRect rect, CGRect dirty);
+ extern void macdrv_window_set_shape_image(macdrv_window w, CGImageRef image);

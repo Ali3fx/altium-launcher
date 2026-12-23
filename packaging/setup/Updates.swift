@@ -10,6 +10,8 @@ import Foundation
 enum Updates {
     nonisolated static let repository = "Ali3fx/altium-launcher"
     nonisolated static let projectPage = URL(string: "https://github.com/\(repository)")!
+    /// The author's Buy Me a Coffee page (SupportCard, About, the app menu).
+    nonisolated static let supportPage = URL(string: "https://buymeacoffee.com/ali3fx")!
     nonisolated static let releasesPage = URL(string: "https://github.com/\(repository)/releases/latest")!
     private static let lastCheckKey = "lastUpdateCheck"
     private static let skippedKey = "skippedVersion"

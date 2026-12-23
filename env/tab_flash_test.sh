@@ -1,6 +1,7 @@
 #!/bin/bash
 # What the screen shows while probes/tab_flash_probe.exe switches its "tabs".
 #   env/tab_flash_test.sh [<ms before a Direct3D page draws> [recreate]]
+#   PROBE=panel_pause_probe env/tab_flash_test.sh [<ms per block>]   (a paused panel dock)
 # Runs the probe in a throwaway environment (ALTIUM_LAUNCHER_HOME etc. from the caller, or the
 # build folder's probe-home), records only the probe window's interior (needs Screen Recording
 # permission for the terminal; nothing else of the screen is kept) and prints, in order, what the
@@ -11,9 +12,10 @@ here="$(cd "$(dirname "$0")" && pwd)"; proj="$here/.."
 B="${ALTIUM_LAUNCHER_BUILD:-/Users/Shared/altium-launcher-build}"
 export ALTIUM_LAUNCHER_HOME="${ALTIUM_LAUNCHER_HOME:-$B/probe-home}" ALTIUM_LAUNCHER_LOGS="${ALTIUM_LAUNCHER_LOGS:-$B/probe-home/logs}"
 E="${E:-$B/app/Altium Launcher.app/Contents/Resources/support/engine.sh}"
-P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"; mkdir -p "$P"; cp "$proj/probes/tab_flash_probe.exe" "$P/"
+PROBE="${PROBE:-tab_flash_probe}"
+P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"; mkdir -p "$P"; cp "$proj/probes/$PROBE.exe" "$P/"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-( cd "$P" && "$E" run 'C:\probes\tab_flash_probe.exe' "${1:-400}" ${2:-} > "$tmp/log" 2>&1 & )
+( cd "$P" && "$E" run "C:\\probes\\$PROBE.exe" ${1:-} ${2:-} > "$tmp/log" 2>&1 & )
 for i in $(seq 1 60); do grep -q ready "$tmp/log" 2>/dev/null && break; sleep 0.25; done
 # avfoundation screen 0; -fps_mode passthrough and -fs keep the raw output bounded
 timeout 16 ffmpeg -hide_banner -loglevel error -f avfoundation -pixel_format bgr0 -capture_cursor 0 -framerate 60 \
@@ -47,4 +49,4 @@ for c in rows:
     else: seq.append([l, 1])
 print(' '.join('%s:%dms' % (l, k * 1000 // 60) for l, k in seq))
 PY
-grep -E 'STEP|drawn' "$tmp/log" | tr '\n' ' '; echo
+grep -E 'STEP|drawn|resumed' "$tmp/log" | tr '\n' ' '; echo

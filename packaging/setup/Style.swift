@@ -12,7 +12,7 @@ enum Style {
     static let success = Color(red: 0.20, green: 0.68, blue: 0.40)
     static let warning = Color(red: 0.93, green: 0.58, blue: 0.13)
     static let windowWidth: CGFloat = 560
-    static let windowHeight: CGFloat = 740
+    static let windowHeight: CGFloat = 780
     static let contentWidth: CGFloat = 440
     static let radius: CGFloat = 18
     static let sheetWidth: CGFloat = 500
@@ -156,6 +156,42 @@ struct Notice: View {
         .font(Style.font(13)).foregroundStyle(.secondary)
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+/// Opens the author's Buy Me a Coffee page in the browser.
+struct CoffeeButton: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Button { NSWorkspace.shared.open(Updates.supportPage) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "cup.and.saucer.fill").font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Style.accentText(scheme)).accessibilityHidden(true)
+                Text("Buy me a coffee").font(Style.font(13, .semibold))
+                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(.primary).padding(.horizontal, 14).frame(height: 34)
+            .background(Style.surface(scheme), in: Capsule(style: .continuous))
+            .overlay { Capsule(style: .continuous).strokeBorder(.primary.opacity(0.14), lineWidth: 1) }
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain).fixedSize()
+        .help("Opens buymeacoffee.com/ali3fx in your browser")
+    }
+}
+
+/// The author's ask, as part of the window (the ready and running screens), never a pop-up.
+struct SupportCard: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("Altium Launcher is free and open source. If it is useful to you, you can support its development.")
+                .font(Style.font(12.5)).foregroundStyle(.secondary).lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            CoffeeButton()
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Style.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 

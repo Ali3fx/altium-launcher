@@ -2,6 +2,41 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.1.2] - 2026-12-23
+
+### Added
+
+- **Use Mac shortcuts** (Settings › Keyboard): Command acts as Ctrl in Altium, so Command-S
+  saves, and the left Option key is Alt; the right Option key still types special characters.
+  Off by default. Takes effect the next time Altium starts.
+- **Command-Shift-Z redoes** (Redo in the Edit menu sends Ctrl-Y; patch 46), with or without the
+  setting above.
+- **Uninstall** (Settings › Windows environment): moves the Altium Designer app, the data folder
+  with the Windows environment, and the logs to the Trash, and Altium Launcher itself and the
+  downloaded installer if you tick them. Nothing is deleted until you empty the Trash. From a
+  terminal: `AltiumLauncher --uninstall [--all]`.
+- A **Buy me a coffee** link (the ready and running screens, About, and the repository's Sponsor
+  button).
+
+### Fixed
+
+- **Start-up:** the main window no longer appears small and white, jumps, and then maximizes. It
+  maximizes in one step and stays under a plain curtain with a spinner until Altium has drawn it
+  (patches 44, 45).
+- **Panels and tab switches:** the Properties panel and other side panels went black for up to
+  half a second on every tab switch. A panel that is replaced now keeps its picture until the new
+  one is drawn and has stopped changing (patch 45).
+- The set-up window cut off its bottom buttons once the Shortcuts row was added.
+- Settings: a switch now moves at once and shows a spinner while the change is applied, and a
+  change takes under a second instead of several; changing a setting while Altium was running
+  could hang the window.
+- Settings: button titles were teal on grey, hard to read, while the window was selected.
+
+### Changed
+
+- The file chooser for Altium's installer also mentions `Installer.exe` of Altium's offline
+  package (untested).
+
 ## [1.1.1] - 2026-12-21
 
 ### Fixed
@@ -92,6 +127,7 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.1.2]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.0.1

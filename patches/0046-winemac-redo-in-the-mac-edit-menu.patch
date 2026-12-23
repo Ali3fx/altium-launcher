@@ -1,0 +1,120 @@
+winemac: Redo in the Mac Edit menu.
+
+The Edit menu the Mac driver adds (Command-Z, X, C, V and A, sent to the Windows program
+as Ctrl-Z and so on) had no Redo. Command-Shift-Z, the Mac's Redo, reached the program as
+Ctrl-Shift-Z with LeftCommandIsCtrl set, and as Alt-Shift-Z without; Altium Designer, like
+most Windows programs, has Redo on Ctrl-Y. A Redo item with that shortcut now sends
+Ctrl-Y, with the Shift key released around it.
+
+Test: probes/key_log_probe.c with the test aid's "key 6 10 Z" prints "KEY Ctrl+Y".
+
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -497,7 +497,8 @@
+     {
+         return selector == @selector(copy:) || selector == @selector(cut:) ||
+                selector == @selector(delete:) || selector == @selector(paste:) ||
+-               selector == @selector(selectAll:) || selector == @selector(undo:);
++               selector == @selector(selectAll:) || selector == @selector(undo:) ||
++               selector == @selector(redo:);
+     }
+ 
+     - (void) changeEditMenuKeyEquivalentsForWindow:(NSWindow*)window
+@@ -637,6 +638,8 @@
+             {
+                 submenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
+                 [submenu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
++                /* Command-Shift-Z, the Mac's Redo; Windows programs have it on Ctrl-Y */
++                [submenu addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+                 [submenu addItem:[NSMenuItem separatorItem]];
+                 [submenu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+                 [submenu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3155,7 +3155,8 @@
+ 
+         if ([menuItem action] == @selector(makeKeyAndOrderFront:))
+             ret = [self isKeyWindow] || (!self.disabled && !self.noForeground);
+-        else if ([menuItem action] == @selector(undo:)) // CrossOver Hack 10912: Mac Edit menu
++        else if ([menuItem action] == @selector(undo:) || // CrossOver Hack 10912: Mac Edit menu
++                 [menuItem action] == @selector(redo:))
+             ret = TRUE;
+         if ([menuItem action] == @selector(toggleFullScreen:) && (self.disabled || maximized))
+             ret = NO;
+@@ -3334,6 +3335,11 @@
+     - (void) undo:(id)sender
+     {
+         [self sendEditMenuCommand:EDIT_COMMAND_UNDO];
++    }
++
++    - (void) redo:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_REDO];
+     }
+ 
+     - (void) miniaturize:(id)sender
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -1057,10 +1057,13 @@
+ 
+     if (mac_edit_menu == MAC_EDIT_MENU_BY_KEY)
+     {
++        static const WORD shift_keys[] = { VK_LSHIFT, VK_RSHIFT };
+         WORD key_vkey, key_scan;
+         BOOL left_alt_down, right_alt_down, control_down, need_control = TRUE;
++        BOOL shift_down[2] = { FALSE, FALSE };
+         WORD left_alt_scan, right_alt_scan, control_scan;
+         DWORD flags;
++        int i;
+ 
+         switch (event->edit_menu_command.command)
+         {
+@@ -1070,6 +1073,13 @@
+             case EDIT_COMMAND_PASTE:        key_vkey = 'V'; break;
+             case EDIT_COMMAND_SELECT_ALL:   key_vkey = 'A'; break;
+             case EDIT_COMMAND_UNDO:         key_vkey = 'Z'; break;
++            /* Redo is Command-Shift-Z on the Mac and Ctrl-Y in Windows programs: the Shift
++               key is down and must not be for the Ctrl-Y. */
++            case EDIT_COMMAND_REDO:
++                key_vkey = 'Y';
++                for (i = 0; i < 2; i++)
++                    shift_down[i] = (NtUserGetAsyncKeyState(shift_keys[i]) & 0x8000) != 0;
++                break;
+             default:
+                 WARN("unrecognized edit command %d\n", event->edit_menu_command.command);
+                 return;
+@@ -1129,6 +1139,11 @@
+                                        event->edit_menu_command.time_ms);
+         }
+ 
++        for (i = 0; i < 2; i++)
++            if (shift_down[i])
++                macdrv_send_keyboard_input(hwnd, shift_keys[i], vkey_to_scan(shift_keys[i]) & 0xff, KEYEVENTF_KEYUP,
++                                           event->edit_menu_command.time_ms);
++
+         /* Simulate Control key press, if necessary. */
+         if (need_control && !control_down)
+         {
+@@ -1156,6 +1171,12 @@
+             macdrv_send_keyboard_input(hwnd, VK_LCONTROL, control_scan & 0xff, flags,
+                                        event->edit_menu_command.time_ms);
+         }
++
++        /* Shift is still held: put it back, its release comes as usual. */
++        for (i = 0; i < 2; i++)
++            if (shift_down[i])
++                macdrv_send_keyboard_input(hwnd, shift_keys[i], vkey_to_scan(shift_keys[i]) & 0xff, 0,
++                                           event->edit_menu_command.time_ms);
+ 
+         /* In theory, we should simulate an Alt key press here if it was down
+            when we started.  However, that would mean that focus would be put on
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -101,6 +101,7 @@
+     EDIT_COMMAND_PASTE,
+     EDIT_COMMAND_SELECT_ALL,
+     EDIT_COMMAND_UNDO,
++    EDIT_COMMAND_REDO,
+ };
+ 
+ enum {

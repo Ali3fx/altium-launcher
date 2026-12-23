@@ -1,0 +1,1032 @@
+winemac: Keep the picture where a child window was hidden, and cover a main window until it is drawn.
+
+After patches 43 and 44 Altium Designer still showed black and white parts while it
+rebuilt its window. Each of them was the window's own pixels shown as the program
+produced them, which Windows shows as well, only for a frame or two; under Wine and
+Rosetta the program takes 0.3 to 0.8 s over the same steps.
+
+Hidden child windows. When a child window is hidden, Windows has the parent erase the
+part at once and the program draws what belongs there later. Altium's erasing is black.
+At every document tab switch it hides the old document's page (the whole document area)
+and the Properties panel's container, which it destroys and makes anew: the panel was
+black for 0.3 s at each switch, the document area for 0.6 to 0.8 s whenever a document
+drawn with GDI (a BOM) was involved, and the tool bar floating over a schematic was
+black until it was painted. Patch 44 did not see these: it acts on WM_SETREDRAW, which
+Altium only uses for its docks at some switches. Now the part of a hidden child window
+(of some size: panels and pages, not controls) keeps showing the picture it had, in a
+layer with a copy of the pixels, until the window's pixels there have come to differ
+from that picture, are not black to any extent and have stopped changing, or
+Direct3D/OpenGL views cover all of it; 1.5 s at most (WINE_MAC_HOLD_MS, 0 turns it
+off). The pixels are looked at on a grid of points every 30 ms. Going by the window
+having been flushed is not enough: the Properties panel's black does not come when
+the container is hidden but 160 ms later, when the new container is shown and its
+contents are erased, and the window is flushed in between with the old picture still
+there. The copy leaves out what client views covered, so that it never shows the
+black under them. WINE_MAC_HOLD_LOG writes a line to the log for each part kept and
+let go, and why.
+
+Paused windows (patch 44) are let go by the same test of what the program drew, not
+only by its drawing having gone quiet.
+
+Lingering views (patch 43). A Direct3D view that had gone away was given up as soon as
+GDI drew a single pixel in its place. Altium's BOM document draws its search box at
+once and the rest 0.6 s later, so the view ended on a black document area. The view
+now stays until a good part of its area (30%) has been drawn.
+
+Start-up. Altium puts its main window on screen about five seconds before it has
+finished building it: white, then black panels and a black document area, then the
+real picture. With WINE_MAC_STARTUP_CURTAIN_MS set (the launcher sets it for Altium), a
+big main window that is shown before it has a picture is covered in the plain window
+colour, with a progress spinner after half a second, until no large part of it is
+plain black or (in the first seconds) most of it plain white; that many milliseconds
+at most. Not set, nothing changes.
+
+Test: probes/ui_churn_probe.c with env/glitch_test.sh panel|panel-early|doc|startup.
+
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -378,8 +378,12 @@
+ 
+ @public void *d3dmetal_client_surface;   /* CW HACK 22435 */
+ @public NSUInteger hideGeneration;  /* changed by every hide or show; a delayed hide only applies if unchanged */
+-    NSMutableArray* frozenAreas;   /* WineFrozenArea: parts showing their picture from before a WM_SETREDRAW pause */
++    NSMutableArray* frozenAreas;   /* WineFrozenArea: parts still showing an earlier picture */
+     BOOL frozenCheckScheduled;
++    CGRect* visibleRects;          /* a client view: what it shows of itself (Wine units from its top left), */
++    int visibleRectCount;          /* as given to macdrv_set_view_visible_region; -1 is all of it */
++    const uint32_t* colorBits;     /* the pixels of colorImage: top down, colorStride bytes a row */
++    size_t colorStride;
+ }
+ 
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -397,6 +401,13 @@
+ 
+ 
+ @interface WineWindow ()
++{
++    NSView* curtain;                /* covers the window while its program first draws it */
++    BOOL curtainUsed;
++    BOOL curtainCheckScheduled;
++    int curtainReady;
++    CFAbsoluteTime curtainStart;
++}
+ 
+ @property (readwrite, nonatomic) BOOL disabled;
+ @property (readwrite, nonatomic) BOOL noForeground;
+@@ -430,6 +441,9 @@
+     - (void) becameIneligibleChild;
+ 
+     - (void) windowDidDrawContent;
++    - (BOOL) hasCurtain;
++    - (void) startCurtainIfNeeded;
++    - (void) removeCurtain:(BOOL)fade;
+ 
+ @end
+ 
+@@ -480,26 +494,58 @@
+ @end
+ 
+ 
+-/* A part of a window whose program paused its drawing (WM_SETREDRAW FALSE, which clears
+-   the visible style of the child window that covers it) and rebuilds it.  Windows keeps
+-   showing the paused window's last picture until the program has repainted it; the Mac
+-   driver shows the window's pixels as they are drawn, so the part showed the rebuild:
+-   black, then filling in piece by piece (Altium Designer pauses its panel docks for a
+-   few seconds at each document tab switch).  A layer over the part shows the picture it
+-   had when the pause began, until the program has resumed and its repainting of the part
+-   has gone quiet. */
+-#define FROZEN_MAX_SECONDS   6.0    /* longest a part is kept, paused or not */
++/* A part of a window that keeps showing an earlier picture for a moment, in a layer with
++   a copy of the pixels, because what the program is about to draw there is not worth
++   seeing.  Two things start one:
++
++   - The program paused drawing (WM_SETREDRAW FALSE, which clears the visible style of the
++     child window covering the part) and rebuilds what is inside.  Windows keeps showing
++     the paused window's last picture until the program has repainted it; here the part
++     showed the rebuild: black, then filling in piece by piece (Altium Designer pauses its
++     panel docks for a few seconds at some document tab switches).
++
++   - A child window was hidden.  Windows has the parent erase the part at once, and the
++     program draws what belongs there later.  With Altium Designer the erasing is black
++     and "later" is 0.3 to 0.8 s: the Properties panel's container at every document tab
++     switch, the document area when leaving a document that is drawn with GDI.
++
++   The picture of a paused part is let go once the program has resumed, what is there is
++   not mostly black, and its drawing there has gone quiet for a moment.
++
++   The picture of a hidden child's part is let go by what is in the window's pixels,
++   looked at on a grid of points every 30 ms: they have come to differ from the kept
++   picture, are not black to any extent, and have stopped changing.  When the black
++   comes is not known in advance: Altium's comes not when the container is hidden but
++   160 ms later, when the new one is shown, and the window is flushed in between.  While
++   the pixels are as they were, the kept picture is the same as what it covers.
++
++   Both have a time limit.  Client views (Direct3D, OpenGL) are shown above these layers
++   and are not the window's pixels: the copy leaves out what they covered, and what they
++   cover does not count when judging what the program drew. */
++#define FROZEN_MAX_SECONDS   6.0    /* longest a paused part is kept */
+ #define FROZEN_THAW_SECONDS  1.5    /* longest after the program resumes */
+-#define FROZEN_QUIET_SECONDS 0.12   /* no new drawing in the part for this long: done */
++#define FROZEN_QUIET_SECONDS 0.12   /* resumed and no new drawing in the part for this long: done */
++#define FROZEN_READY_SECONDS 0.3    /* drawn, though never quiet, for this long: done as well */
++#define FROZEN_BLACK_SHARE   0.2    /* this much of a paused part plain black: not drawn yet */
++#define HELD_BLACK_SHARE     0.1    /* the same for the part of a hidden child window */
++#define HELD_CHANGED_SHARE   0.005  /* this much of it differs from the kept picture: drawn in */
++#define HELD_STABLE_CHECKS   2      /* no change over this many checks: the drawing is done */
++#define FROZEN_SAMPLES       96     /* points looked at, each way */
++#define SAMPLE_NONE          0xffffffff /* a point outside the window's pixels or under a client view */
++#define FROZEN_MAX_AREAS     12
+ 
+ @interface WineFrozenArea : NSObject
+ {
+ @public
+-    NSUInteger key;
++    NSUInteger key;                 /* the paused window, or 0 for a hidden child's part */
+     CGRect rect;                    /* Wine pixels, relative to the content view */
+     CALayer* layer;
+-    BOOL thawing;
+-    CFAbsoluteTime deadline, lastDirty;
++    BOOL thawing;                   /* may be let go once what is underneath is worth showing */
++    BOOL changed;                   /* the window's pixels have differed from the kept picture */
++    int stable;                     /* checks in a row that found the pixels unchanged */
++    uint32_t* kept;                 /* the kept picture's pixels at the sample points */
++    uint32_t* last;                 /* the window's pixels there at the last check */
++    CFAbsoluteTime start, deadline, lastDirty, readySince;
+ }
+ @end
+ 
+@@ -508,11 +554,44 @@
+     {
+         [layer removeFromSuperlayer];
+         [layer release];
++        free(kept);
++        free(last);
+         [super dealloc];
+     }
+ @end
+ 
++static int frozen_log(void)
++{
++    static int log = -1;
++    if (log < 0) log = getenv("WINE_MAC_HOLD_LOG") != NULL;
++    return log;
++}
+ 
++
++/* Covers a window that was put on screen before its program had drawn it, see
++   -[WineWindow startCurtainIfNeeded]. */
++@interface WineCurtainView : NSView
++@end
++
++@implementation WineCurtainView
++    - (NSView*) hitTest:(NSPoint)point
++    {
++        return nil;     /* clicks go to the window's content as if this were not here */
++    }
++
++    - (BOOL) isOpaque
++    {
++        return YES;
++    }
++
++    - (void) drawRect:(NSRect)rect
++    {
++        [[NSColor windowBackgroundColor] setFill];
++        NSRectFill(rect);
++    }
++@end
++
++
+ @implementation WineContentView
+ 
+ @synthesize everHadGLContext = _everHadGLContext;
+@@ -526,6 +605,7 @@
+             [self setWantsLayer:YES];
+             [self setLayerRetinaProperties:retina_on];
+             [self setAutoresizesSubviews:NO];
++            visibleRectCount = -1;
+         }
+         return self;
+     }
+@@ -538,6 +618,7 @@
+         CGImageRelease(colorImage);
+         CGImageRelease(shapeImage);
+         [frozenAreas release];
++        free(visibleRects);
+         [super dealloc];
+     }
+ 
+@@ -607,6 +688,12 @@
+     /* Takes the image and returns it, or a copy in the window's colour space (see updateLayer). */
+     - (CGImageRef) tagImageForWindow:(CGImageRef)image
+     {
++        return [self tagImageForWindow:image validAlpha:NO];
++    }
++
++    /* validAlpha: the image has an alpha channel, and its pixels are properly premultiplied. */
++    - (CGImageRef) tagImageForWindow:(CGImageRef)image validAlpha:(BOOL)validAlpha
++    {
+         static int convert = -1;
+         CGColorSpaceRef windowSpace;
+         CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
+@@ -619,7 +706,7 @@
+          * conversion, as do shaped windows. */
+         if (convert < 0) convert = getenv("WINE_MAC_SRGB_WINDOW_IMAGES") != NULL;
+         if (!convert && !shapeImage &&
+-            (alpha == kCGImageAlphaNoneSkipFirst || alpha == kCGImageAlphaNoneSkipLast || alpha == kCGImageAlphaNone) &&
++            (validAlpha || alpha == kCGImageAlphaNoneSkipFirst || alpha == kCGImageAlphaNoneSkipLast || alpha == kCGImageAlphaNone) &&
+             (windowSpace = [[[self window] colorSpace] CGColorSpace]) &&
+             CGColorSpaceGetModel(windowSpace) == kCGColorSpaceModelRGB)
+         {
+@@ -640,11 +727,123 @@
+         return nil;
+     }
+ 
++    /* What the client views (Direct3D, OpenGL) in the window show: rectangles in Wine
++       pixels relative to the content view, in a malloc'ed array. */
++    - (CGRect*) newClientViewRects:(int*)count
++    {
++        CGRect* rects = NULL;
++        int n = 0, size = 0;
++
++        for (NSView* sub in [self subviews])
++        {
++            WineContentView* view = (WineContentView*)sub;
++            CGRect frame;
++            int i, c;
++
++            if (![sub isKindOfClass:[WineContentView class]] || [sub isHidden]) continue;
++            frame = cgrect_win_from_mac(NSRectToCGRect([sub frame]));
++            c = view->visibleRectCount < 0 ? 1 : view->visibleRectCount;
++            if (n + c > size)
++            {
++                CGRect* bigger = realloc(rects, (n + c) * 2 * sizeof(*rects));
++                if (!bigger) break;
++                rects = bigger;
++                size = (n + c) * 2;
++            }
++            if (view->visibleRectCount < 0) rects[n++] = frame;
++            else for (i = 0; i < c; i++)
++            {
++                CGRect r = CGRectOffset(view->visibleRects[i], frame.origin.x, frame.origin.y);
++                r = CGRectIntersection(r, frame);
++                if (!CGRectIsEmpty(r)) rects[n++] = r;
++            }
++        }
++        *count = n;
++        return rects;
++    }
++
++    /* How much of a part of the window is plain black and plain white in the window's own
++       pixels, going by a grid of sample points.  Points that a client view covers are not
++       the window's to show and are left out: *uncovered is the share of the part that is
++       the window's, *black and *white are shares of that. */
++    - (void) sampleRect:(CGRect)rect views:(const CGRect*)views count:(int)count
++                  black:(double*)black white:(double*)white uncovered:(double*)uncovered
++    {
++        [self sampleRect:rect views:views count:count into:NULL black:black white:white uncovered:uncovered];
++    }
++
++    /* into: room for FROZEN_SAMPLES * FROZEN_SAMPLES pixels, row by row; the grid only
++       depends on the size of rect.  Points that do not count are SAMPLE_NONE. */
++    - (void) sampleRect:(CGRect)rect views:(const CGRect*)views count:(int)count into:(uint32_t*)into
++                  black:(double*)black white:(double*)white uncovered:(double*)uncovered
++    {
++        CGRect surface = cgrect_win_from_mac(surfaceRect);
++        int cols, rows, ix, iy, i, total = 0, open = 0, nblack = 0, nwhite = 0;
++        long width, height;
++
++        *black = *white = *uncovered = 0;
++        if (!colorImage || !colorBits) return;
++        width = CGImageGetWidth(colorImage);
++        height = CGImageGetHeight(colorImage);
++        cols = MAX(1, MIN(FROZEN_SAMPLES, (int)(rect.size.width / 6)));
++        rows = MAX(1, MIN(FROZEN_SAMPLES, (int)(rect.size.height / 6)));
++        if (into) memset(into, 0xff, FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*into));
++        for (iy = 0; iy < rows; iy++)
++        {
++            CGFloat y = rect.origin.y + (iy + 0.5) * rect.size.height / rows;
++            long py = (long)(y - surface.origin.y);
++            const uint32_t* row;
++
++            if (py < 0 || py >= height) continue;
++            row = (const uint32_t*)((const char*)colorBits + py * colorStride);
++            for (ix = 0; ix < cols; ix++)
++            {
++                CGFloat x = rect.origin.x + (ix + 0.5) * rect.size.width / cols;
++                long px = (long)(x - surface.origin.x);
++                uint32_t pixel;
++
++                if (px < 0 || px >= width) continue;
++                total++;
++                for (i = 0; i < count; i++)
++                    if (CGRectContainsPoint(views[i], CGPointMake(x, y))) break;
++                if (i < count) continue;
++                open++;
++                pixel = row[px] & 0x00fcfcfc;
++                if (into) into[iy * FROZEN_SAMPLES + ix] = pixel;
++                if (!pixel) nblack++;
++                else if (pixel == 0x00fcfcfc) nwhite++;
++            }
++        }
++        if (total) *uncovered = (double)open / total;
++        if (open)
++        {
++            *black = (double)nblack / open;
++            *white = (double)nwhite / open;
++        }
++    }
++
++    /* Whether the window has yet to be drawn: nothing at all so far, or a good part of it
++       is still plain black, or (allowWhite not set) most of it plain white. */
++    - (BOOL) looksUnfinished:(BOOL)allowWhite
++    {
++        double black, white, uncovered;
++        CGRect* views;
++        int count = 0;
++
++        if (!colorImage || !colorBits) return YES;
++        views = [self newClientViewRects:&count];
++        [self sampleRect:cgrect_win_from_mac(NSRectToCGRect([self bounds])) views:views count:count
++                   black:&black white:&white uncovered:&uncovered];
++        free(views);
++        return black * uncovered >= 0.04 || (!allowWhite && white * uncovered >= 0.5);
++    }
++
+     /* A copy of what the part shows now: the pixels are the program's, drawn into while
+-       it works, so they are copied, not referenced. */
++       it works, so they are copied, not referenced.  What client views cover is left
++       transparent: it was not on screen, and is often black. */
+     - (CGImageRef) newSnapshotOfRect:(CGRect*)rect
+     {
+-        CGRect surface = cgrect_win_from_mac(surfaceRect), px = *rect;
++        CGRect surface = cgrect_win_from_mac(surfaceRect), px = *rect, area;
+         CGImageRef sub, copy;
+         CGContextRef context;
+         size_t width, height;
+@@ -654,46 +853,54 @@
+         px.origin.y -= surface.origin.y;
+         px = CGRectIntegral(CGRectIntersection(px, CGRectMake(0, 0, CGImageGetWidth(colorImage), CGImageGetHeight(colorImage))));
+         if (CGRectIsEmpty(px) || !(sub = CGImageCreateWithImageInRect(colorImage, px))) return NULL;
++        area = CGRectOffset(px, surface.origin.x, surface.origin.y);
+         width = CGImageGetWidth(sub);
+         height = CGImageGetHeight(sub);
+         context = CGBitmapContextCreate(NULL, width, height, 8, 0, CGImageGetColorSpace(sub),
+-                                        kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
++                                        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+         copy = NULL;
+         if (context)
+         {
++            CGRect* views;
++            int i, count = 0;
++
+             CGContextSetBlendMode(context, kCGBlendModeCopy);
+             CGContextDrawImage(context, CGRectMake(0, 0, width, height), sub);
++            views = [self newClientViewRects:&count];
++            for (i = 0; i < count; i++)
++            {
++                CGRect r = CGRectIntersection(views[i], area);
++                if (CGRectIsEmpty(r)) continue;
++                /* the context's origin is the bottom left */
++                CGContextClearRect(context, CGRectMake(r.origin.x - area.origin.x,
++                                                       height - (r.origin.y - area.origin.y) - r.size.height,
++                                                       r.size.width, r.size.height));
++            }
++            free(views);
+             copy = CGBitmapContextCreateImage(context);
+             CGContextRelease(context);
+         }
+         CGImageRelease(sub);
+         if (!copy) return NULL;
+-        px.origin.x += surface.origin.x;
+-        px.origin.y += surface.origin.y;
+-        *rect = px;
+-        return [self tagImageForWindow:copy];
++        *rect = area;
++        return [self tagImageForWindow:copy validAlpha:YES];
+     }
+ 
+-    - (void) freezeArea:(CGRect)rect key:(NSUInteger)key
++    /* Starts showing the part's current picture in a layer of its own. */
++    - (WineFrozenArea*) addFrozenArea:(CGRect)rect key:(NSUInteger)key
+     {
+-        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+-        WineFrozenArea* area = [self frozenAreaForKey:key];
+         CALayer* root = [self layer];
++        WineFrozenArea* area;
+         CGImageRef snapshot;
+ 
+-        if (area)   /* paused again before it was shown: keep the older picture */
+-        {
+-            area->thawing = NO;
+-            area->deadline = now + FROZEN_MAX_SECONDS;
+-            return;
+-        }
+-        if (!root || [(WineWindow*)[self window] contentView] != self) return;
+-        if (!(snapshot = [self newSnapshotOfRect:&rect])) return;
++        if (!root || [(WineWindow*)[self window] contentView] != self) return nil;
++        if ([frozenAreas count] >= FROZEN_MAX_AREAS) return nil;
++        if (!(snapshot = [self newSnapshotOfRect:&rect])) return nil;
+ 
+         area = [[WineFrozenArea alloc] init];
+         area->key = key;
+         area->rect = rect;
+-        area->deadline = now + FROZEN_MAX_SECONDS;
++        area->start = area->lastDirty = CFAbsoluteTimeGetCurrent();
+         area->layer = [[CALayer alloc] init];
+         [CATransaction begin];
+         [CATransaction setDisableActions:YES];
+@@ -708,8 +915,25 @@
+         [frozenAreas addObject:area];
+         [area release];
+         [self scheduleFrozenAreaCheck];
++        return area;
+     }
+ 
++    /* The program paused drawing in the part. */
++    - (void) freezeArea:(CGRect)rect key:(NSUInteger)key
++    {
++        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++        WineFrozenArea* area = [self frozenAreaForKey:key];
++
++        if (area)   /* paused again before it was shown: keep the older picture */
++        {
++            area->thawing = NO;
++            area->deadline = now + FROZEN_MAX_SECONDS;
++            return;
++        }
++        if ((area = [self addFrozenArea:rect key:key])) area->deadline = now + FROZEN_MAX_SECONDS;
++    }
++
++    /* The program resumed drawing in the part. */
+     - (void) thawArea:(NSUInteger)key
+     {
+         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+@@ -718,30 +942,120 @@
+         if (!area || area->thawing) return;
+         area->thawing = YES;
+         area->lastDirty = now;
++        area->readySince = 0;
+         area->deadline = MIN(area->deadline, now + FROZEN_THAW_SECONDS);
+         [self scheduleFrozenAreaCheck];
+     }
+ 
++    /* A child window covering the part was hidden: the program is about to draw there. */
++    - (void) holdArea:(CGRect)rect seconds:(double)seconds
++    {
++        WineFrozenArea* area;
++
++        if ([(WineWindow*)[self window] hasCurtain]) return;
++        for (area in frozenAreas)   /* an older picture of the part is being kept already */
++            if (CGRectContainsRect(CGRectInset(area->rect, -1, -1), rect)) return;
++        if (!(area = [self addFrozenArea:rect key:0])) return;
++        area->thawing = YES;
++        area->deadline = CFAbsoluteTimeGetCurrent() + seconds;
++        area->kept = malloc(FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*area->kept));
++        area->last = malloc(FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*area->last));
++        if (area->kept && area->last)
++        {
++            double black, white, uncovered;
++            CGRect* views;
++            int count = 0;
++
++            views = [self newClientViewRects:&count];
++            [self sampleRect:area->rect views:views count:count into:area->kept black:&black white:&white uncovered:&uncovered];
++            free(views);
++            memcpy(area->last, area->kept, FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*area->last));
++        }
++        if (frozen_log())
++            fprintf(stderr, "hold: start %s\n", [NSStringFromRect(NSRectFromCGRect(area->rect)) UTF8String]);
++    }
++
+     - (void) noteDrawingInRect:(CGRect)dirty
+     {
+         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+         for (WineFrozenArea* area in frozenAreas)
+-            if (area->thawing && CGRectIntersectsRect(area->rect, dirty)) area->lastDirty = now;
++            if (area->thawing && CGRectIntersectsRect(area->rect, dirty))
++                area->lastDirty = now;
+     }
+ 
+     - (void) checkFrozenAreas
+     {
+         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+         NSMutableArray* done = nil;
++        CGRect* views = NULL;
++        int count = 0;
++        BOOL haveViews = NO;
+ 
++        uint32_t* samples = NULL;
++
+         for (WineFrozenArea* area in frozenAreas)
+         {
+-            if (now >= area->deadline || (area->thawing && now - area->lastDirty >= FROZEN_QUIET_SECONDS))
++            BOOL finished = now >= area->deadline;
++            const char* why = "time limit";
++            double black = 0, white, uncovered = 0;
++
++            if (!finished && area->thawing)
+             {
++                BOOL ready;
++
++                if (!haveViews)
++                {
++                    views = [self newClientViewRects:&count];
++                    haveViews = YES;
++                }
++                if (area->key || !area->kept || !area->last)
++                {
++                    [self sampleRect:area->rect views:views count:count black:&black white:&white uncovered:&uncovered];
++                    ready = black < FROZEN_BLACK_SHARE;
++                    if (ready && now - area->lastDirty >= FROZEN_QUIET_SECONDS) finished = YES, why = "drawn and quiet";
++                }
++                else
++                {
++                    int i, both = 0, differ = 0, moved = 0;
++
++                    if (!samples) samples = malloc(FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*samples));
++                    if (!samples) continue;
++                    [self sampleRect:area->rect views:views count:count into:samples black:&black white:&white uncovered:&uncovered];
++                    for (i = 0; i < FROZEN_SAMPLES * FROZEN_SAMPLES; i++)
++                    {
++                        if (samples[i] != area->last[i]) moved++;
++                        if (samples[i] == SAMPLE_NONE || area->kept[i] == SAMPLE_NONE) continue;
++                        both++;
++                        if (samples[i] != area->kept[i]) differ++;
++                    }
++                    memcpy(area->last, samples, FROZEN_SAMPLES * FROZEN_SAMPLES * sizeof(*samples));
++                    if (both && differ >= both * HELD_CHANGED_SHARE) area->changed = YES;
++                    area->stable = moved ? 0 : area->stable + 1;
++                    ready = area->changed && black < HELD_BLACK_SHARE;
++                    if (ready && area->stable >= HELD_STABLE_CHECKS) finished = YES, why = "drawn and still";
++                }
++                if (uncovered <= 0)
++                    finished = YES, why = "under client views";  /* the picture is not seen */
++                else if (!ready)
++                    area->readySince = 0;
++                else if (!finished)
++                {
++                    if (!area->readySince) area->readySince = now;
++                    if (now - area->readySince >= FROZEN_READY_SECONDS) finished = YES, why = "drawn, never still";
++                }
++            }
++            if (finished)
++            {
++                if (frozen_log())
++                    fprintf(stderr, "hold: end %s after %.0f ms: %s (black %.2f, of the window's %.2f, changed %d)\n",
++                            [NSStringFromRect(NSRectFromCGRect(area->rect)) UTF8String], (now - area->start) * 1000,
++                            why, black, uncovered, area->changed);
+                 if (!done) done = [NSMutableArray array];
+                 [done addObject:area];
+             }
+         }
++        free(views);
++        free(samples);
+         if (!done) return;
+ 
+         /* the window's own picture is brought up to date in the same transaction */
+@@ -758,7 +1072,7 @@
+     {
+         if (frozenCheckScheduled) return;
+         frozenCheckScheduled = YES;
+-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+             frozenCheckScheduled = NO;
+             [self checkFrozenAreas];
+             if ([frozenAreas count]) [self scheduleFrozenAreaCheck];
+@@ -782,12 +1096,23 @@
+         surfaceRect = rect;
+     }
+ 
+-    - (void) setColorImage:(CGImageRef)image
++    /* bits: the image's pixels, valid for as long as the image is */
++    - (void) setColorImage:(CGImageRef)image bits:(const void*)bits
+     {
+         CGImageRelease(colorImage);
+         colorImage = CGImageRetain(image);
++        colorBits = bits;
++        colorStride = image ? CGImageGetBytesPerRow(image) : 0;
+     }
+ 
++    /* A client view: what of it is shown, see macdrv_set_view_visible_region.  Takes the array. */
++    - (void) setVisibleRects:(CGRect*)rects count:(int)count
++    {
++        free(visibleRects);
++        visibleRects = rects;
++        visibleRectCount = count;
++    }
++
+     - (void) setShapeImage:(CGImageRef)image
+     {
+         CGImageRelease(shapeImage);
+@@ -1352,6 +1677,7 @@
+         [queue release];
+         [latentChildWindows release];
+         [latentParentWindow release];
++        [curtain release];
+         [contentViewMaskLayer release];
+         [super dealloc];
+     }
+@@ -2089,6 +2415,8 @@
+                 pendingMinimize = FALSE;
+             }
+ 
++            if (!wasVisible) [self startCurtainIfNeeded];
++
+             NSEnableScreenUpdates();
+ 
+             /* Cocoa may adjust the frame when the window is ordered onto the screen.
+@@ -2142,6 +2470,7 @@
+         else
+             [self orderOut:nil];
+         [self checkWineDisplayLink];
++        [self removeCurtain:NO];
+         [self setBackgroundColor:[NSColor clearColor]];
+         [self setOpaque:NO];
+         drawnSinceShown = NO;
+@@ -3086,6 +3415,128 @@
+         [super setFrame:frameRect display:displayFlag animate:animateFlag];
+     }
+ 
++    /* The start-up curtain.  A program's main window is usually put on screen long before
++       it has been drawn: Altium Designer shows its own, then builds its panels and its
++       first document over about five seconds, with the window white, then black in
++       parts, then filling in.  Every one of those steps got to the screen.  A big main
++       window that is shown before it has a picture is covered in the plain window
++       colour, with a progress spinner, until it has one: no large part of it plain black
++       any more, nor most of it plain white (white only counts for the first seconds: it
++       can be what the program wants).  The spinner comes after half a second, so that a
++       window that is drawn quickly only shows the plain colour for a moment.  This is
++       for programs known to need it: WINE_MAC_STARTUP_CURTAIN_MS is the longest the
++       curtain stays, in milliseconds; not set or 0, there is none. */
++    #define CURTAIN_WHITE_SECONDS   6.0
++    #define CURTAIN_SPINNER_SECONDS 0.5
++
++    static int curtain_max_ms(void)
++    {
++        static int ms = -1;
++        if (ms < 0)
++        {
++            const char* s = getenv("WINE_MAC_STARTUP_CURTAIN_MS");
++            ms = s && *s ? atoi(s) : 0;
++            if (ms < 0) ms = 0;
++        }
++        return ms;
++    }
++
++    - (BOOL) hasCurtain
++    {
++        return curtain != nil;
++    }
++
++    - (void) removeCurtain:(BOOL)fade
++    {
++        NSView* view = curtain;
++
++        if (!view) return;
++        curtain = nil;
++        if (!fade)
++        {
++            [view removeFromSuperview];
++            [view release];
++            return;
++        }
++        [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context){
++            context.duration = 0.18;
++            [[view animator] setAlphaValue:0];
++        } completionHandler:^{
++            [view removeFromSuperview];
++            [view release];
++        }];
++    }
++
++    - (void) scheduleCurtainCheck
++    {
++        if (curtainCheckScheduled) return;
++        curtainCheckScheduled = YES;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++            WineContentView* view = [self contentView];
++            CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - curtainStart;
++
++            curtainCheckScheduled = NO;
++            if (!curtain) return;
++            if (![view isKindOfClass:[WineContentView class]] || ![self isVisible] || elapsed * 1000 >= curtain_max_ms())
++            {
++                [self removeCurtain:[self isVisible]];
++                return;
++            }
++            if (elapsed >= CURTAIN_SPINNER_SECONDS)
++                for (NSView* sub in [curtain subviews])
++                    if ([sub isHidden])
++                    {
++                        [sub setHidden:NO];
++                        [(NSProgressIndicator*)sub startAnimation:nil];
++                    }
++            if ([view looksUnfinished:elapsed >= CURTAIN_WHITE_SECONDS]) curtainReady = 0;
++            else if (++curtainReady >= 2)    /* twice in a row: not a moment between two steps */
++            {
++                [view displayIfNeeded];
++                [self removeCurtain:YES];
++                return;
++            }
++            [self scheduleCurtainCheck];
++        });
++    }
++
++    /* Called when the window is put on screen. */
++    - (void) startCurtainIfNeeded
++    {
++        const NSWindowStyleMask main = NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable;
++        NSScreen* screen = [self screen] ?: [NSScreen mainScreen];
++        WineContentView* view = [self contentView];
++        NSRect visible = [screen visibleFrame], frame = [self frame];
++        NSProgressIndicator* spinner;
++
++        if (curtainUsed || curtain || !curtain_max_ms()) return;
++        /* a program's main window: title bar, can be minimized and resized, on its own */
++        if (([self styleMask] & main) != main || !(resizable || maximized)) return;
++        if (self.parentWindow || self.latentParentWindow || usePerPixelAlpha) return;
++        if (![view isKindOfClass:[WineContentView class]] || [view hasShapeImage]) return;
++        if (frame.size.width < visible.size.width * 0.5 || frame.size.height < visible.size.height * 0.5) return;
++        curtainUsed = YES;      /* only when it first appears */
++        if (![view looksUnfinished:NO]) return;
++
++        curtain = [[WineCurtainView alloc] initWithFrame:[view frame]];
++        [curtain setWantsLayer:YES];
++        [curtain setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
++        spinner = [[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)] autorelease];
++        [spinner setStyle:NSProgressIndicatorStyleSpinning];
++        [spinner setIndeterminate:YES];
++        [spinner setUsesThreadedAnimation:YES];
++        [spinner setFrameOrigin:NSMakePoint(round(NSMidX([curtain bounds]) - 16), round(NSMidY([curtain bounds]) - 16))];
++        [spinner setAutoresizingMask:NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin];
++        [spinner setHidden:YES];
++        [curtain addSubview:spinner];
++        /* beside the content view, above it: the content view's own subviews are the
++           program's client views */
++        [[view superview] addSubview:curtain positioned:NSWindowAbove relativeTo:view];
++        curtainStart = CFAbsoluteTimeGetCurrent();
++        curtainReady = 0;
++        [self scheduleCurtainCheck];
++    }
++
+     - (void) windowDidDrawContent
+     {
+         if (!drawnSinceShown)
+@@ -4052,9 +4503,9 @@
+  *              macdrv_window_set_color_image
+  *
+  * Push a window surface color pixel update in a specified rect (in non-client
+- * area coordinates).
++ * area coordinates).  bits are the image's pixels, valid for as long as the image is.
+  */
+-void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, CGRect rect, CGRect dirty)
++void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, const void *bits, CGRect rect, CGRect dirty)
+ {
+ @autoreleasepool
+ {
+@@ -4065,7 +4516,7 @@
+     OnMainThreadAsync(^{
+         WineContentView *view = [window contentView];
+ 
+-        [view setColorImage:image];
++        [view setColorImage:image bits:bits];
+         [view setSurfaceRect:cgrect_mac_from_win(rect)];
+         [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
+         if ([view isKindOfClass:[WineContentView class]]) [view noteDrawingInRect:dirty];
+@@ -4103,6 +4554,28 @@
+ 
+ 
+ /***********************************************************************
++ *              macdrv_window_hold_area
++ *
++ * A child window covering a part of the window was hidden.  Keeps the part showing its
++ * current picture until the program has drawn there again, for ms milliseconds at most.
++ * rect is in Wine pixels, relative to the window's content.
++ */
++void macdrv_window_hold_area(macdrv_window w, CGRect rect, int ms)
++{
++@autoreleasepool
++{
++    WineWindow* window = (WineWindow*)w;
++
++    /* at once: the parent window is about to be erased there */
++    OnMainThread(^{
++        WineContentView* view = [window contentView];
++        if ([view isKindOfClass:[WineContentView class]]) [view holdArea:rect seconds:ms / 1000.0];
++    });
++}
++}
++
++
++/***********************************************************************
+  *              macdrv_window_set_shape_image
+  */
+ void macdrv_window_set_shape_image(macdrv_window w, CGImageRef image)
+@@ -4403,7 +4876,8 @@
+             view.layer.mask = mask;
+             CGPathRelease(path);
+         }
+-        free(copy);
++        if ([view isKindOfClass:[WineContentView class]]) [view setVisibleRects:copy count:count];
++        else free(copy);
+     });
+ }
+ }
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -545,8 +545,9 @@
+ extern void macdrv_get_cocoa_window_frame(macdrv_window w, CGRect* out_frame);
+ extern int macdrv_fit_title_bar_below_menu_bar(macdrv_window w, CGRect* content);
+ extern void macdrv_window_freeze_area(macdrv_window w, unsigned long key, CGRect rect, int freeze);
++extern void macdrv_window_hold_area(macdrv_window w, CGRect rect, int ms);
+ extern void macdrv_set_cocoa_parent_window(macdrv_window w, macdrv_window parent);
+-extern void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, CGRect rect, CGRect dirty);
++extern void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, const void *bits, CGRect rect, CGRect dirty);
+ extern void macdrv_window_set_shape_image(macdrv_window w, CGImageRef image);
+ extern int macdrv_start_client_window_drag(macdrv_window w);
+ extern void macdrv_set_window_shape(macdrv_window w, const CGRect *rects, int count);
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -92,7 +92,7 @@
+                           alpha_info | kCGBitmapByteOrder32Little, surface->provider, NULL, retina_on, kCGRenderingIntentDefault);
+     CGColorSpaceRelease(colorspace);
+ 
+-    macdrv_window_set_color_image(surface->window, image, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
++    macdrv_window_set_color_image(surface->window, image, color_bits, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
+     CGImageRelease(image);
+     macdrv_lingering_flush(surface->window, rect, dirty, color_info, color_bits);
+ 
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -45,6 +45,7 @@
+ static int paused_count;   /* windows whose drawing the program paused, see paused_start() */
+ static void paused_end(HWND hwnd);
+ static void paused_forget_window(macdrv_window window);
++static void hold_hidden_child(HWND hwnd);
+ static CFMutableDictionaryRef win_datas;
+ 
+ static unsigned int activate_on_focus_time;
+@@ -1458,8 +1459,10 @@
+ /***********************************************************************
+  *              macdrv_lingering_flush
+  *
+- * Called with every flush of a window surface: if GDI drew something other than black
+- * where a view lingers, that drawing is what belongs there now.
++ * Called with every flush of a window surface: once GDI has drawn a good part of where
++ * a view lingers, that drawing is what belongs there now. Not at the first pixel: Altium
++ * Designer's BOM document draws its search box at once and everything else 0.6 s later,
++ * and the rest of the area is the black that clear_under_client_view() left.
+  */
+ void macdrv_lingering_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
+                             const BITMAPINFO *info, const void *bits)
+@@ -1473,22 +1476,22 @@
+     linger_purge();
+     for (i = lingering_count - 1; i >= 0; i--)
+     {
+-        RECT r = lingering[i].rect, bitmap = { 0, 0, width, height };
+-        BOOL drawn = FALSE;
++        RECT r = lingering[i].rect, bitmap = { 0, 0, width, height }, touched;
++        unsigned int total = 0, drawn = 0;
+         int x, y;
+ 
+         if (lingering[i].window != window) continue;
+         OffsetRect(&r, -surface_rect->left, -surface_rect->top);
+-        if (!intersect_rect(&r, &r, dirty) || !intersect_rect(&r, &r, &bitmap)) continue;
+-        /* every 4th pixel of every 4th row is plenty to see a page drawn */
+-        for (y = r.top; y < r.bottom && !drawn; y += 4)
++        if (!intersect_rect(&r, &r, &bitmap) || !intersect_rect(&touched, &r, dirty)) continue;
++        /* every 8th pixel of every 8th row is plenty to see a page drawn */
++        for (y = r.top; y < r.bottom; y += 8)
+         {
+             int row = info->bmiHeader.biHeight < 0 ? y : height - 1 - y;
+             const UINT *p = (const UINT *)((const char *)bits + (size_t)row * stride);
+-            for (x = r.left; x < r.right; x += 4)
+-                if (p[x] & 0x00ffffff) { drawn = TRUE; break; }
++            for (x = r.left; x < r.right; x += 8, total++)
++                if (p[x] & 0x00fcfcfc) drawn++;
+         }
+-        if (!drawn) continue;
++        if (drawn * 10 < total * 3) continue;   /* under 30% */
+         ended[count++] = lingering[i].view;
+         lingering[i] = lingering[--lingering_count];
+     }
+@@ -2093,6 +2096,110 @@
+ 
+ 
+ /***********************************************************************
++ *              Hidden child windows
++ *
++ * When a child window is hidden, the parent is erased where it was, at once, and the
++ * program draws what belongs there when it gets to it. In Altium Designer the erasing
++ * is black and the drawing comes 0.3 to 0.8 s later: the Properties panel's container
++ * is hidden, destroyed and made anew at every document tab switch (the panel went black
++ * for a third of a second), and leaving a document drawn with GDI, such as a BOM, hides
++ * its parts (the document area went black until the next document was drawn). Windows
++ * shows the same steps, only for a frame or two.
++ *
++ * So the part keeps the picture it had when the child was hidden (see WineFrozenArea in
++ * cocoa_window.m) until the program has drawn something other than black there, for
++ * WINE_MAC_HOLD_MS milliseconds at most (default 1500; 0 turns this off). Only child
++ * windows that were on screen and are of some size (panels and pages, not controls).
++ */
++#define MAX_HELD 8
++static struct { macdrv_window window; RECT rect; ULONGLONG until; } held[MAX_HELD];
++static pthread_mutex_t held_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static int hold_ms(void)
++{
++    static int ms = -1;
++    if (ms < 0)
++    {
++        const char *s = getenv("WINE_MAC_HOLD_MS");
++        ms = s && *s ? atoi(s) : 1500;
++        if (ms < 0) ms = 0;
++    }
++    return ms;
++}
++
++/* WINE_MAC_HOLD_LOG: a line in the log for each part kept and let go, and why */
++static int hold_log(void)
++{
++    static int log = -1;
++    if (log < 0) log = getenv("WINE_MAC_HOLD_LOG") != NULL;
++    return log;
++}
++
++static void hold_hidden_child(HWND hwnd)
++{
++    HWND parent = NtUserGetAncestor(hwnd, GA_PARENT), toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++    struct macdrv_win_data *data;
++    macdrv_window window = NULL;
++    ULONGLONG now = linger_now();
++    RECT rect, bounds;
++    int i, slot = 0, ms = hold_ms();
++    UINT dpi;
++
++    if (!ms || !parent || !toplevel || toplevel == hwnd) return;
++    dpi = NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI);
++    if (!NtUserGetWindowRect(hwnd, &rect, dpi)) return;
++    /* a button, a scroll bar or an edit box going away is not worth a copy of the pixels */
++    if (rect.right - rect.left < 64 || rect.bottom - rect.top < 64 ||
++        (rect.right - rect.left) * (rect.bottom - rect.top) < 90000) return;
++    if (!NtUserIsWindowVisible(parent))
++    {
++        if (hold_log()) fprintf(stderr, "hold: %p hidden, %s: its parent is not visible\n", hwnd, wine_dbgstr_rect(&rect));
++        return;
++    }
++    NtUserMapWindowPoints(0, toplevel, (POINT *)&rect, 2, dpi);
++    if (!(data = get_win_data(toplevel))) return;
++    if (data->cocoa_window && data->on_screen && !data->minimized)
++    {
++        OffsetRect(&rect, data->rects.client.left - data->rects.visible.left,
++                   data->rects.client.top - data->rects.visible.top);
++        SetRect(&bounds, 0, 0, data->rects.visible.right - data->rects.visible.left,
++                data->rects.visible.bottom - data->rects.visible.top);
++        if (intersect_rect(&rect, &rect, &bounds)) window = data->cocoa_window;
++    }
++    release_win_data(data);
++    if (!window)
++    {
++        if (hold_log()) fprintf(stderr, "hold: %p hidden: its window %p is not on screen there\n", hwnd, toplevel);
++        return;
++    }
++    if (rect.right - rect.left < 64 || rect.bottom - rect.top < 64) return;
++
++    /* a part that is being kept already (the same child, or one around it, a moment ago) */
++    pthread_mutex_lock(&held_mutex);
++    for (i = 0; i < MAX_HELD; i++)
++    {
++        if (held[i].until <= now) { slot = i; continue; }
++        if (held[i].window == window && held[i].rect.left <= rect.left && held[i].rect.top <= rect.top &&
++            held[i].rect.right >= rect.right && held[i].rect.bottom >= rect.bottom) break;
++        if (held[i].until < held[slot].until) slot = i;
++    }
++    if (i == MAX_HELD)
++    {
++        held[slot].window = window;
++        held[slot].rect = rect;
++        held[slot].until = now + 100;   /* the Mac side decides how long; this only saves asking it */
++    }
++    pthread_mutex_unlock(&held_mutex);
++    if (hold_log()) fprintf(stderr, "hold: %p hidden, %s of %p%s\n", hwnd, wine_dbgstr_rect(&rect), toplevel,
++                            i < MAX_HELD ? ": kept already" : "");
++    if (i < MAX_HELD) return;
++
++    TRACE("hwnd %p hidden, keeping %s of %p\n", hwnd, wine_dbgstr_rect(&rect), toplevel);
++    macdrv_window_hold_area(window, cgrect_from_rect(rect), ms);
++}
++
++
++/***********************************************************************
+  *              SetWindowStyle   (MACDRV.@)
+  *
+  * Update the state of the Cocoa window to reflect a style change
+@@ -2376,6 +2483,7 @@
+     struct window_rects old_rects;
+ 
+     if (paused_count && (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) paused_end(hwnd);
++    if ((swp_flags & SWP_HIDEWINDOW) && (new_style & WS_CHILD)) hold_hidden_child(hwnd);
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     thread_data = macdrv_thread_data();

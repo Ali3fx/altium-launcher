@@ -15,6 +15,7 @@ struct Status: Equatable {
     var spaceMouseAvailable = false
     var spaceMouseOn = false
     var scale = 2
+    var macShortcuts = false          // Command is Ctrl and left Option is Alt in Altium
     var altiumApp = ""                // where the "Altium Designer" app is (or goes)
     var altiumAppState = "none"       // none | current | stale | foreign
     var data = ""
@@ -50,11 +51,19 @@ enum Screen: Equatable {
 /// Something the engine is doing that is not a set-up step (from Settings).
 enum Chore: Equatable { case none, settings }
 
+/// A setting that was just changed in Settings and is being applied. The control shows
+/// the new value at once, with a progress spinner beside it, until the engine is done.
+enum Applying: Equatable {
+    case scale(Int), macShortcuts(Bool), spaceMouse(Bool)
+}
+
 @MainActor
 final class Model: ObservableObject {
     @Published var status = Status()
     @Published var working: Step? = nil
     @Published var chore: Chore = .none
+    @Published var applying: Applying? = nil
+    @Published var altiumHasRun = false      // a log of an Altium start exists
     @Published var note = ""                 // what is happening, in a sentence
     @Published var lastLine = ""             // the engine's latest output line
     @Published var started = Date()
@@ -165,6 +174,7 @@ final class Model: ObservableObject {
             case "spacemouse_available": s.spaceMouseAvailable = value == "yes"
             case "spacemouse": s.spaceMouseOn = value == "on"
             case "scale": s.scale = Int(value) ?? 2
+            case "shortcuts": s.macShortcuts = value == "mac"
             case "altium_app": s.altiumApp = value
             case "altium_app_state": s.altiumAppState = value
             case "data": s.data = value
@@ -177,11 +187,17 @@ final class Model: ObservableObject {
 
     func refresh() {
         if fake { return }
-        foundInstaller = Model.findInstaller()
-        Task {
+        Task { await reload() }
+    }
+
+    private func reload() async {
+        do {
+            foundInstaller = Model.findInstaller()
             let (_, text) = await runEngine(["status"])
             let s = Model.parse(text)
             if s != status { status = s }
+            let hasRun = Model.hasAltiumLog(in: s.logs)
+            if hasRun != altiumHasRun { altiumHasRun = hasRun }
             loaded = true
             // Once Altium is installed, make the Altium Designer app (or remake it after
             // Altium Launcher was updated), once per session so a failure does not repeat forever.
@@ -194,9 +210,10 @@ final class Model: ObservableObject {
 
     /// Runs one engine command. A set-up step shows on the main screen; a chore (from
     /// Settings) only in Settings and the activity log.
-    private func perform(step: Step?, note: String, _ arguments: [String]) {
+    private func perform(step: Step?, note: String, applying change: Applying? = nil, _ arguments: [String]) {
         guard idle else { return }
         if let step { working = step } else { chore = .settings }
+        applying = change
         self.note = note
         lastLine = ""
         started = Date()
@@ -218,12 +235,20 @@ final class Model: ObservableObject {
                 failedStep = step ?? failedStep
                 if step == nil { sheet = .activity }
             }
+            // the new status first: the control must not show the old value in between
+            if change != nil && !fake { await reload() }
             working = nil
             chore = .none
+            applying = nil
             self.note = ""
-            refresh()
+            if change == nil { refresh() }
         }
     }
+
+    /// What Settings shows for each choice: the value being applied, else the one in place.
+    var shownScale: Int { if case .scale(let v) = applying { return v }; return status.scale }
+    var shownMacShortcuts: Bool { if case .macShortcuts(let v) = applying { return v }; return status.macShortcuts }
+    var shownSpaceMouse: Bool { if case .spaceMouse(let v) = applying { return v }; return status.spaceMouseOn }
 
     // MARK: Actions
 
@@ -259,7 +284,7 @@ final class Model: ObservableObject {
     func chooseInstaller() {
         let panel = NSOpenPanel()
         panel.title = "Choose Altium's installer"
-        panel.message = "Choose the installer you downloaded from altium.com (AltiumDesignerSetup….exe)."
+        panel.message = "Choose the installer you downloaded from altium.com: AltiumDesignerSetup….exe, or Installer.exe in an unpacked offline package."
         panel.prompt = "Install"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -277,9 +302,100 @@ final class Model: ObservableObject {
                 ["install", path])
     }
 
-    func setSpaceMouse(_ on: Bool) { perform(step: nil, note: "Updating SpaceMouse support…", ["spacemouse", on ? "on" : "off"]) }
-    func setScale(_ scale: Int) { perform(step: nil, note: "Changing display scaling…", ["display", String(scale)]) }
+    func setSpaceMouse(_ on: Bool) {
+        guard on != status.spaceMouseOn else { return }
+        perform(step: nil, note: "Updating SpaceMouse support…", applying: .spaceMouse(on), ["spacemouse", on ? "on" : "off"])
+    }
+    func setScale(_ scale: Int) {
+        guard scale != status.scale else { return }
+        perform(step: nil, note: "Changing display scaling…", applying: .scale(scale), ["display", String(scale)])
+    }
+    func setMacShortcuts(_ on: Bool) {
+        guard on != status.macShortcuts else { return }
+        perform(step: nil, note: "Changing shortcuts…", applying: .macShortcuts(on), ["shortcuts", on ? "mac" : "windows"])
+    }
     func stopAll() { perform(step: nil, note: "Stopping Windows processes…", ["stop"]) }
+
+    /// Each start of Altium writes altium-….log into the log folder.
+    nonisolated static func hasAltiumLog(in folder: String) -> Bool {
+        guard !folder.isEmpty, let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return false }
+        return names.contains { $0.hasPrefix("altium-") && $0.hasSuffix(".log") }
+    }
+
+    // MARK: Uninstall
+
+    /// Moves each path to the Trash; returns what could not be moved, with the reason.
+    nonisolated static func moveToTrash(_ paths: [String]) -> (moved: [String], failed: [String]) {
+        var moved: [String] = [], failed: [String] = []
+        for path in paths {
+            do {
+                var result: NSURL?
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &result)
+                moved.append(result?.path ?? path)
+            } catch {
+                failed.append("\(path): \(error.localizedDescription)")
+            }
+        }
+        return (moved, failed)
+    }
+
+    /// The engine ends Wine, clears the caches and names what holds the user's things
+    /// (the Altium Designer app, the data folder, the logs); those go to the Trash here,
+    /// with `extra` (the installer, this app) after them. Returns the engine's exit
+    /// status, what is now in the Trash and what could not be moved.
+    nonisolated func removeEverything(extra: [String], onLine: (@Sendable (String) -> Void)? = nil) async -> (Int32, [String], [String]) {
+        let (code, text) = await runEngine(["uninstall"]) { line in
+            if !line.hasPrefix("trash=") { onLine?(line) }
+        }
+        if code != 0 {
+            return (code, [], [text.split(separator: "\n").last.map(String.init) ?? "Uninstalling failed."])
+        }
+        let items = text.split(separator: "\n").filter { $0.hasPrefix("trash=") }.map { String($0.dropFirst(6)) }
+        let (moved, failed) = Model.moveToTrash(items + extra)
+        return (0, moved, failed)
+    }
+
+    /// Settings › Uninstall, after the user confirmed it.
+    func uninstall(launcherToo: Bool, installer: URL?) {
+        guard idle, !fake else { return }
+        chore = .settings
+        note = "Removing Altium Designer…"
+        problem = nil
+        failedStep = nil
+        log.append("— uninstall · \(Date().formatted(date: .omitted, time: .shortened)) —")
+        var extra: [String] = []
+        if let installer { extra.append(installer.path) }
+        if launcherToo { extra.append(appPath) }
+        Task {
+            let (code, moved, failed) = await removeEverything(extra: extra) { line in
+                Task { @MainActor in self.log.append(line) }
+            }
+            log.append(contentsOf: moved.map { "Moved to the Trash: \($0)" })
+            if code == 0 { log.append(contentsOf: failed) }   // the engine's own failure is in the log already
+            chore = .none
+            note = ""
+            if !failed.isEmpty {
+                problem = failed.count == 1 ? failed[0].replacingOccurrences(of: "error: ", with: "")
+                                            : "Some things could not be moved to the Trash. They are listed below."
+                sheet = .activity
+                refresh()
+                return
+            }
+            sheet = nil
+            let alert = NSAlert()
+            alert.messageText = launcherToo ? "Altium Launcher is uninstalled" : "Altium Designer is uninstalled"
+            alert.informativeText = "Everything is in the Trash. Empty the Trash to free the space on your disk."
+                + (launcherToo ? " Altium Launcher closes now." : "")
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            if launcherToo {
+                if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+                NSApp.terminate(nil)
+            } else {
+                refresh()
+            }
+        }
+    }
 
     func open(_ path: String) { if !path.isEmpty { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } }
     func reveal(_ path: String) { if !path.isEmpty { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) } }

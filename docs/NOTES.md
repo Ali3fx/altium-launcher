@@ -1408,3 +1408,65 @@ nothing with GDI and draw 400 ms after being shown, green GDI page) and `env/tab
 Self-test (all 19 non-window checks, including patch 28's strips) passes. Not yet seen in
 Altium itself. Known limit: if the tab that takes over is drawn with GDI in pure black, the old
 picture stays until its timeout.
+
+## 1.1.2: start-up, panels, Mac shortcuts, uninstall (patches 44–46, 21–23 Dec)
+
+**What the user saw** (three more recordings): at start-up a small white window that moves and
+then maximizes; on every tab switch the Properties panel (and other side panels) black for
+0.4–0.5 s. Patch 43 had only covered Direct3D views.
+
+**What Altium does** (traced run): each tab switch hides exactly two large children, the document
+page and the Properties container, about 26 ms apart. The panel's black does not come at the
+hide: about 160 ms later the new container is shown and its contents are erased black, and they
+are painted later still. A flush happens in between with the old picture intact. A settled panel
+has essentially no pure-black pixels.
+
+**Patch 44.** A window maximized while it is being shown is maximized in one step, with its
+title bar below the menu bar. Areas whose drawing is paused with `WM_SETREDRAW` keep a snapshot
+layer (`WINE_MAC_KEEP_PAUSED=0` turns it off). This alone did not fix what the user saw.
+
+**Patch 45.** When a child window of at least 64 px each way and 90000 px² is hidden, the driver
+keeps a snapshot of its area on top (`WINE_MAC_HOLD_MS`, default 1500, 0 = off), with transparent
+holes where client (Direct3D) views show. The first release rule, "a flush touched the area and
+it is not black", let go before Altium's late black. The rule now compares pixels: every 30 ms
+the window is sampled on a grid (up to 96×96); the snapshot goes when the pixels have differed
+from the kept picture, less than 10 % are pure black, and two checks in a row are equal ("drawn
+and still"), or after 0.3 s of being drawn without becoming still, or when client views cover all
+of it, or at the time limit. `WINE_MAC_HOLD_LOG=1` logs every hold and why it ended. Patch 43's
+lingering views are now released by GDI only when at least 30 % of their area is non-black.
+The start-up curtain (`WINE_MAC_STARTUP_CURTAIN_MS`, the launcher sets 12000): a titled,
+resizable top-level window covering at least half the screen starts under a plain window-colour
+view with a spinner after 0.5 s, lifted with a short fade when under 4 % of it is pure black and
+(in the first 6 s) under half is pure white, on two checks 100 ms apart.
+
+**Lesson.** The first version of patch 45 passed my own probe, which painted black at the hide,
+and failed in Altium, which paints it later. `probes/ui_churn_probe.c` now has the late-black
+case (`panel`), which reproduced 350 ms of black before the fix and none after;
+`env/glitch_test.sh` records only the probe window and prints colour timelines. The user
+confirmed the panels in Altium itself.
+
+**Keyboard** (measured with `probes/key_log_probe.c`). CrossOver's Edit menu already turns
+Command-Z/X/C/V/A into Ctrl; otherwise Command is Alt and Option is not. The registry values
+`LeftCommandIsCtrl`, `RightCommandIsCtrl` and `LeftOptionIsAlt` under
+`HKCU\Software\Wine\Mac Driver` make Command act as Ctrl and the left Option as Alt; Command-Q
+still quits. `engine.sh shortcuts mac|windows` sets them, and the set-up window has the switch.
+Patch 46 adds Redo to the Edit menu (Command-Shift-Z sends Ctrl-Y, with Shift released around
+it). Not tested: Command-click, Command-scroll, the right Option key.
+
+**Set-up window.** A setting's choice is also written to `choices` in the data folder, because
+the registry is only on disk once Wine's server exits; `display` and `shortcuts` no longer wait
+for that. The Display setting does something: Standard gives Altium a 2304×1222 work area on the
+test screen, Sharp 4608×2444. The accent tint belongs on switches and the picker only: on the
+whole form it colours button titles, which `--snapshot` (an unselected window) does not show;
+`AltiumLauncher --show <sheet>` opens a live window for such checks.
+
+**Uninstall.** `engine.sh uninstall` refuses while Altium runs, ends Wine, removes the caches of
+the project's bundle ids (not when `ALTIUM_LAUNCHER_HOME` points elsewhere), and prints
+`trash=<path>` for the Altium Designer app (only if this project made it), the data folder and
+the logs; the set-up window moves those to the Trash, with the installer and itself if asked. An
+environment that was adopted by a link stays; only the link goes. Tested on throwaway folders
+(`HOME`, `ALTIUM_LAUNCHER_APPS_DIR`, `ALTIUM_LAUNCHER_USER_CACHE`): never run such a test without
+`ALTIUM_LAUNCHER_APPS_DIR`, or it names the real Altium Designer app.
+
+**Offline installer.** Altium's offline package is a ZIP with `Installer.exe`; the engine runs
+any installer from its own folder, so it should work when chosen by hand. Untested.

@@ -167,9 +167,11 @@ struct MainView: View {
         case .working(.altium):
             Notice(text: "On the installer’s last page, untick “Launch Altium Designer”. When it closes, choose Open Altium Designer here.",
                    symbol: "lightbulb")
-        case .ready:
+        case .ready where !model.altiumHasRun:   // the hint first; once Altium has run, the ask
             Notice(text: "Open Altium Designer from Applications, Launchpad or the Dock, like any app. Use Altium Launcher for settings and updates.",
                    symbol: "square.grid.2x2")
+        case .ready, .running:
+            SupportCard()
         default:
             EmptyView()
         }
@@ -299,6 +301,8 @@ struct ReadyCard: View {
                 }
                 Divider()
                 row("Display", s.scale == 2 ? "Sharp (Retina)" : "Standard")
+                Divider()
+                row("Shortcuts", s.macShortcuts ? "Mac (Command)" : "Windows (Ctrl)")
                 Divider()
                 row("SpaceMouse", !s.spaceMouseDriver ? "Not connected" : s.spaceMouseOn ? "On" : "Off")
                 Divider()

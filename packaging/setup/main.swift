@@ -10,10 +10,14 @@
 //   AltiumLauncher --option-key-down          exit status 0 if Option is held (no window)
 //   AltiumLauncher --icon out.png             draw Altium Launcher's app icon (1024 px) for the build
 //   AltiumLauncher --windows-icon X2.exe out.icns   a Windows program's icon as .icns (WindowsIcon.swift)
+//   AltiumLauncher --uninstall [--all]        what Settings › Uninstall does, without asking: Altium
+//       Designer, the Windows environment and the logs go to the Trash; with --all this app too
+//   AltiumLauncher --show settings|activity|help|about   open with that sheet up (for checking
+//       how it looks in a live, selected window; does not offer to move to Applications)
 //   AltiumLauncher --snapshot out.png [state] [light|dark]
 //       draw the window into a picture and quit (for checking the layout). States:
-//       fresh environment noaltium found installing problem ready running live,
-//       and the sheets settings activity help about
+//       fresh environment noaltium found installing problem ready returning running live,
+//       the sheets settings activity help about, and uninstall (the question before uninstalling)
 
 import AppKit
 import SwiftUI
@@ -24,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if Relocation.offerIfNeeded() { return }   // moving itself to Applications, then relaunching
+        let arguments = CommandLine.arguments
+        let show = arguments.firstIndex(of: "--show").flatMap { $0 + 1 < arguments.count ? Model.Sheet(rawValue: arguments[$0 + 1]) : nil }
+        if show == nil && Relocation.offerIfNeeded() { return }   // moving itself to Applications, then relaunching
         let hosting = NSHostingController(rootView: MainView(model: model))
         hosting.sizingOptions = []   // the window keeps the size set below
         window = NSWindow(contentViewController: hosting)
@@ -39,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         model.start()
+        if let show { model.sheet = show }
 
         // A small main menu, so Quit, Close, Settings and copying from Activity work.
         let main = NSMenu()
@@ -118,6 +125,8 @@ func snapshot(to path: String, state: String, appearance: String) {
         model.failedStep = .environment
     case "running":
         s.running = true
+    case "returning":   // ready, and Altium has run before
+        model.altiumHasRun = true
     case "live":   // what the engine really reports on this Mac
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -130,12 +139,24 @@ func snapshot(to path: String, state: String, appearance: String) {
         s = Model.parse(text)
         model.foundInstaller = Model.findInstaller()
     case "settings": sheet = .settings
+    case "applying": sheet = .settings; model.chore = .settings; model.applying = .macShortcuts(true)
     case "activity": sheet = .activity; model.log = sampleLog
     case "help": sheet = .help
     case "about": sheet = .about
     default: break
     }
     model.status = s
+
+    if state == "uninstall" {   // an alert, not a view of ours: draw its window's contents
+        let (alert, _, _) = SettingsSheet.uninstallAlert(installer: URL(fileURLWithPath: NSHomeDirectory() + "/Downloads/AltiumDesignerSetup_26_12_2.exe"))
+        alert.window.appearance = NSAppearance(named: appearance == "light" ? .aqua : .darkAqua)
+        alert.layout()
+        guard let content = alert.window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { exit(1) }
+        content.cacheDisplay(in: content.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
+        try? png.write(to: URL(fileURLWithPath: path))
+        exit(0)
+    }
 
     let root: AnyView
     switch sheet {
@@ -225,6 +246,19 @@ if let index = arguments.firstIndex(of: "--windows-icon"), index + 2 < arguments
 }
 if arguments.contains("--option-key-down") {
     exit(CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate) ? 0 : 1)
+}
+
+if arguments.contains("--uninstall") {
+    let all = arguments.contains("--all")
+    Task { @MainActor in
+        let model = Model()
+        let extra = all ? [model.appPath] : []
+        let (code, moved, failed) = await model.removeEverything(extra: extra) { print($0) }
+        moved.forEach { print("Moved to the Trash: \($0)") }
+        if code == 0 { failed.forEach { FileHandle.standardError.write(Data(($0 + "\n").utf8)) } }
+        exit(code != 0 || !failed.isEmpty ? 1 : 0)
+    }
+    RunLoop.main.run()
 }
 
 let app = NSApplication.shared

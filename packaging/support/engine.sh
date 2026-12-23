@@ -5,12 +5,15 @@
 #   engine.sh rosetta                     install Apple's Rosetta (accepts its licence)
 #   engine.sh prefix [--scale 1|2]        create the Windows environment / re-apply settings
 #   engine.sh display 1|2                 standard or Retina drawing
+#   engine.sh shortcuts mac|windows       Command as Ctrl and left Option as Alt, or as Windows has them
 #   engine.sh install <setup.exe>         run Altium's installer and wait for it
 #   engine.sh app                         make or refresh the "Altium Designer" app in Applications
 #   engine.sh run <program.exe> [args]    run any other Windows program in the environment
 #   engine.sh spacemouse on|off           3Dconnexion SpaceMouse support inside Altium
 #   engine.sh adopt <folder>              use an existing Wine prefix that already has Altium
 #   engine.sh stop                        end every Windows process of the environment
+#   engine.sh uninstall                   end them, clear the caches, and list (trash=<path>) what
+#                                         the set-up window then moves to the Trash
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; RES="$(cd "$HERE/.." && pwd)"
 . "$HERE/common.sh"
@@ -37,6 +40,18 @@ reg_import() {
   /bin/rm -f "$tmp/altium-launcher.reg"; return $rc
 }
 
+# What was last chosen in the set-up window. The registry cannot be read back for this:
+# Wine only writes it to disk when its server exits, which is not while Altium runs.
+CHOICES="$DATA/choices"
+choice_get() { /usr/bin/sed -n "s/^$1=//p" "$CHOICES" 2>/dev/null | /usr/bin/tail -1; }
+choice_set() {
+  { /usr/bin/grep -v "^$1=" "$CHOICES" 2>/dev/null; echo "$1=$2"; } > "$CHOICES.new" && /bin/mv "$CHOICES.new" "$CHOICES"
+}
+# Lets Wine's server exit so that the registry is on disk, unless Altium keeps it running.
+# Only where something reads the files next; a single setting does not wait for it (the
+# change is in the registry either way, and the set-up window reads $CHOICES).
+settle() { altium_running || "$WINESERVER" -w; }
+
 display_settings() {   # scale 1|2
   local retina=n dpi=00000060
   [ "$1" = 2 ] && { retina=y; dpi=000000c0; }
@@ -47,7 +62,25 @@ display_settings() {   # scale 1|2
 
 [HKEY_CURRENT_USER\\Control Panel\\Desktop]
 \"LogPixels\"=dword:$dpi
-"
+" && choice_set scale "$1"
+}
+
+# Mac shortcuts: both Command keys are Ctrl for Windows programs (Command-S saves,
+# Command-click is Ctrl-click) and the left Option key is Alt, which Command no longer is.
+# The right Option key keeps typing characters (@, brackets and so on, depending on the
+# keyboard). Command-Q, Command-Tab and the like stay the Mac's. Off (windows): Command is
+# Alt, except in Command-Z/X/C/V/A, which Wine's Edit menu sends as Ctrl; Option types
+# characters.
+shortcut_settings() {   # mac|windows
+  local v=-
+  [ "$1" = mac ] && v='"y"'
+  reg_import "REGEDIT4
+
+[HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]
+\"LeftCommandIsCtrl\"=$v
+\"RightCommandIsCtrl\"=$v
+\"LeftOptionIsAlt\"=$v
+" && choice_set shortcuts "$1"
 }
 
 # Everything Altium needs that a plain Wine environment does not have. Safe to repeat.
@@ -108,6 +141,7 @@ do_prefix() {
   /bin/mkdir -p "$DATA" "$LOGDIR"
   local state; state="$(prefix_state)"
   if [ "$state" = missing ]; then
+    /bin/rm -f "$CHOICES"
     echo "Creating the Windows environment. This takes a minute or two."
     WINEPRELOADERAPPNAME="Altium Setup" "$WINE" wineboot --init >>"$LOGDIR/setup.log" 2>&1 ||
       die "Wine could not create the environment (see $LOGDIR/setup.log)"
@@ -121,7 +155,7 @@ do_prefix() {
   if [ -n "$scale" ] || [ "$state" = missing ]; then
     display_settings "${scale:-$(main_screen_scale)}" || die "Could not set the display scaling"
   fi
-  "$WINESERVER" -w
+  settle
   echo "config=$CONFIG_VERSION" > "$MARKER"
   echo "The Windows environment is ready."
 }
@@ -324,6 +358,7 @@ do_adopt() {
   [ -f "$src/system.reg" ] || die "Not a Wine environment: $src"
   [ ! -e "$WINEPREFIX" ] && [ ! -L "$WINEPREFIX" ] || die "An environment already exists: $WINEPREFIX"
   /bin/mkdir -p "$DATA"
+  /bin/rm -f "$CHOICES"
   /bin/ln -s "$(cd "$src" && pwd)" "$WINEPREFIX"
   [ -n "$(find_x2)" ] || echo "note: no Altium installation was found in it"
   echo "config=$CONFIG_VERSION" > "$MARKER"
@@ -352,9 +387,56 @@ do_status() {
   [ -d /Library/Frameworks/3DconnexionClient.framework ] && echo "spacemouse_driver=yes" || echo "spacemouse_driver=no"
   [ -f "$WINEPREFIX/drive_c/windows/system32/wine-tdxinput.dll" ] && echo "spacemouse=on" || echo "spacemouse=off"
   [ -f "$HERE/wine-tdxinput.dll" ] && echo "spacemouse_available=yes" || echo "spacemouse_available=no"
-  if [ "$state" != missing ] && /usr/bin/grep -q '^"RetinaMode"="y"' "$WINEPREFIX/user.reg" 2>/dev/null; then echo "scale=2"; else echo "scale=1"; fi
+  local scale shortcuts
+  scale="$(choice_get scale)"; shortcuts="$(choice_get shortcuts)"
+  if [ "$state" = missing ]; then scale=1; shortcuts=windows; fi
+  if [ -z "$scale" ]; then
+    if /usr/bin/grep -q '^"RetinaMode"="y"' "$WINEPREFIX/user.reg" 2>/dev/null; then scale=2; else scale=1; fi
+  fi
+  if [ -z "$shortcuts" ]; then
+    if /usr/bin/grep -q '^"LeftCommandIsCtrl"="y"' "$WINEPREFIX/user.reg" 2>/dev/null; then shortcuts=mac; else shortcuts=windows; fi
+  fi
+  echo "scale=$scale"; echo "shortcuts=$shortcuts"
   echo "altium_app=$ALTIUM_APP"; echo "altium_app_state=$(altium_app_state)"
   echo "data=$DATA"; echo "logs=$LOGDIR"
+}
+
+# Takes Altium Launcher's things off this Mac, short of the app itself. Caches are
+# removed here. What holds the user's own things (the Altium Designer app, the data
+# folder with the Windows environment, the logs) is only named, one "trash=<path>" line
+# each: the set-up window moves those to the Trash, where they can still be taken back.
+# ALTIUM_LAUNCHER_USER_CACHE stands in for the per-user cache folder (for tests).
+do_uninstall() {
+  altium_running && die "Altium Designer is running; quit it first"
+  if [ -x "$WINESERVER" ] && [ -e "$WINEPREFIX" ]; then
+    "$WINESERVER" -k 2>/dev/null; "$WINESERVER" -w 2>/dev/null
+    echo "Windows processes ended."
+  fi
+  local lib="$HOME/Library" tmp id d
+  tmp="${ALTIUM_LAUNCHER_USER_CACHE:-$(/usr/bin/getconf DARWIN_USER_CACHE_DIR 2>/dev/null)}"; tmp="${tmp%/}"
+  for id in "${ALTIUM_APP_ID%.altium}" "$ALTIUM_APP_ID" "${ALTIUM_APP_ID_OLD%.altium}" "$ALTIUM_APP_ID_OLD"; do
+    [ -z "${ALTIUM_LAUNCHER_HOME:-}" ] || break   # a test set-up leaves the account's caches alone
+    for d in "$lib/Caches/$id" "$lib/HTTPStorages/$id" "$lib/HTTPStorages/$id.binarycookies" "$lib/WebKit/$id" \
+             "$lib/Saved Application State/$id.savedState" "$lib/Preferences/$id.plist" ${tmp:+"$tmp/$id"}; do
+      if [ -e "$d" ]; then /bin/rm -rf "$d" && echo "Removed $d"; fi
+    done
+  done
+  local app seen=""
+  for app in "$ALTIUM_APP" "/Applications/Altium Designer.app" "$HOME/Applications/Altium Designer.app"; do
+    [ -n "${ALTIUM_LAUNCHER_APPS_DIR:-}" ] && [ "$app" != "$ALTIUM_APP" ] && continue
+    case "$seen" in *"|$app|"*) continue ;; esac; seen="$seen|$app|"
+    [ -d "$app" ] || continue
+    case "$(/usr/bin/defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" in
+      "$ALTIUM_APP_ID"|"$ALTIUM_APP_ID_OLD") echo "trash=$app" ;;
+      *) echo "note: $app was not made by Altium Launcher and stays" ;;
+    esac
+  done
+  if [ -L "$WINEPREFIX" ]; then
+    echo "note: the environment at $(/usr/bin/readlink "$WINEPREFIX") was made elsewhere and stays; only the link to it goes"
+  fi
+  if [ -e "$DATA" ] || [ -L "$DATA" ]; then echo "trash=$DATA"; fi
+  if [ -e "$LOGDIR" ]; then echo "trash=$LOGDIR"; fi
+  return 0
 }
 
 case "${1:-}" in
@@ -362,12 +444,15 @@ case "${1:-}" in
   rosetta)    echo "Installing Rosetta."; /usr/sbin/softwareupdate --install-rosetta --agree-to-license 2>&1; has_rosetta || die "Rosetta is still missing" ;;
   prefix)     shift; do_prefix "$@" ;;
   display)    need_wine; [ "$(prefix_state)" != missing ] || die "No environment yet"
-              case "${2:-}" in 1|2) display_settings "$2" && "$WINESERVER" -w && echo "Display scaling set. It applies the next time Altium starts." ;; *) die "display 1|2" ;; esac ;;
+              case "${2:-}" in 1|2) display_settings "$2" && echo "Display scaling set. It applies the next time Altium starts." ;; *) die "display 1|2" ;; esac ;;
+  shortcuts)  need_wine; [ "$(prefix_state)" != missing ] || die "No environment yet"
+              case "${2:-}" in mac|windows) shortcut_settings "$2" && echo "Shortcuts set. They apply the next time Altium starts." ;; *) die "shortcuts mac|windows" ;; esac ;;
   install)    do_install "${2:-}" ;;
   app)        do_app ;;
   run)        shift; need_wine; [ -n "${1:-}" ] || die "run <program.exe>"; exec "$WINE" "$@" ;;
   spacemouse) case "${2:-}" in on|off) do_spacemouse "$2" ;; *) die "spacemouse on|off" ;; esac ;;
   adopt)      do_adopt "${2:-}" ;;
   stop)       [ -x "$WINESERVER" ] && "$WINESERVER" -k; echo "Stopped." ;;
-  *) /usr/bin/sed -n '2,14p' "$0"; exit 2 ;;
+  uninstall)  do_uninstall ;;
+  *) /usr/bin/sed -n '2,16p' "$0"; exit 2 ;;
 esac

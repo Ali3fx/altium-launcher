@@ -90,6 +90,11 @@ export WINE_MAC_OPEN_WITH="$WINE"
 # does: Altium asks about unsaved changes and shuts down normally, returning its licence lease
 # (patch 41). Without it, quitting ends Altium like the end of a Windows session.
 export WINE_MAC_QUIT_CLOSES_WINDOWS=1
+# Altium puts its main window on screen about five seconds before it has finished building
+# it (white, then black in parts, then filling in). The window is covered in the plain
+# window colour with a progress spinner until it has a picture, 12 s at most (patch 45).
+# WINE_MAC_STARTUP_CURTAIN_MS=0 in launch.env turns this off.
+export WINE_MAC_STARTUP_CURTAIN_MS="${WINE_MAC_STARTUP_CURTAIN_MS:-12000}"
 
 # When Altium has exited, stop what it leaves behind in the environment (browser helper
 # processes, Wine services) so the next start is clean, and say so if it crashed
