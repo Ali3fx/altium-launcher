@@ -96,7 +96,8 @@ if [ "$windows" = 1 ]; then
   # installed; it only adds a throwaway data folder under C:\probes there.
   real="$HOME/Library/Application Support/Altium Launcher/prefix"
   loader="$(find "$real/drive_c/Program Files/Altium/" -maxdepth 3 -iname WebView2Loader.dll 2>/dev/null | head -1)"
-  if [ -n "$loader" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
+  # SELFTEST_SKIP_REAL=1 leaves that environment alone.
+  if [ -z "${SELFTEST_SKIP_REAL:-}" ] && [ -n "$loader" ] && ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
     mkdir -p "$real/drive_c/probes"; cp "$proj/probes/webview2_probe.exe" "$real/drive_c/probes/"
     wl="C:\\${loader#"$real/drive_c/"}"; wl="${wl//\//\\}"
     check "Edge WebView2: no GPU process crash (patch 27)" "process failures seen: 0" /bin/sh -c "

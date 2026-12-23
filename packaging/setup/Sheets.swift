@@ -212,7 +212,7 @@ struct HelpSheet: View {
                         Button("Show Public Documents") { model.reveal(model.documentsPath) }.disabled(model.documentsPath.isEmpty)
                     }
                     item("How do I update Altium?",
-                         "Use Altium’s own update notification, or download a newer installer and choose Settings › Update or Reinstall.")
+                         "Download a newer installer from altium.com and choose Settings › Update or Reinstall. The update that Altium offers in its own window can work too, but has had little testing here.")
                     item("Altium asks me to sign in or choose a licence.",
                          "That is Altium’s normal licensing, the same as on Windows. Sign in with your Altium account.")
                     item("Something looks wrong or Altium closes.",

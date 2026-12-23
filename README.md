@@ -21,7 +21,7 @@
 
 Altium Launcher is a Mac app that installs and runs **Altium Designer 26** on Apple Silicon. Inside
 is a Wine built from the source CodeWeavers publishes for CrossOver 26.3, running under Rosetta 2,
-with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and forty-three Wine fixes
+with Direct3D 11 on Metal from [DXMT](https://github.com/3Shain/dxmt) and forty-five Wine fixes
 made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall).
 
 > [!IMPORTANT]
@@ -58,16 +58,51 @@ made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall
 
 ## Install
 
-1. Download the newest `Altium-Launcher-<version>.dmg` from
-   [Releases](https://github.com/Ali3fx/altium-launcher/releases/latest) and drag
-   **Altium Launcher** to Applications.
-2. Open it. The app is not notarised by Apple, so macOS blocks it the first time: open
-   **System Settings › Privacy & Security** and click **Open Anyway**.
-3. Follow the window. altium.com hands out the installer only after you sign in, so the window
-   opens the download page; Altium's installer then signs you in and downloads the program
-   (several GB). Altium's offline package is untested: unpack it and pick its `Installer.exe`
-   with **Choose Installer…**.
-4. Open **Altium Designer** from Applications. Use Altium Launcher for settings and updates.
+**1. Download and copy the app.** Get the newest `Altium-Launcher-<version>.dmg` from
+[Releases](https://github.com/Ali3fx/altium-launcher/releases/latest), open it and drag
+**Altium Launcher** to Applications.
+
+**2. Open it once past macOS's check.** The app is not notarised by Apple, so macOS blocks it the
+first time. Open **System Settings › Privacy & Security**, scroll down to the message about
+Altium Launcher and click **Open Anyway**. This is needed once.
+
+**3. Let the window prepare the Mac.** It walks through three steps and shows one button at a time:
+Rosetta (Apple's translator for Intel programs), a private Windows environment (a folder, about a
+minute), then Altium's installer.
+
+<p align="center">
+  <img src="docs/assets/step-1-rosetta.png" width="250" alt="Step 1: Install Rosetta">
+  <img src="docs/assets/step-2-environment.png" width="250" alt="Step 2: Create Windows Environment">
+  <img src="docs/assets/step-3-download.png" width="250" alt="Step 3: Download the Installer">
+</p>
+
+**4. Download Altium's installer and run it.** altium.com hands out the installer only after you
+sign in, so **Download the Installer** opens that page in your browser. Save
+`AltiumDesignerSetup….exe` to Downloads; the window notices it and offers **Install Altium
+Designer**. Altium's installer opens in its own window: sign in with your Altium account and follow
+its steps (it downloads several GB).
+
+<p align="center">
+  <img src="docs/assets/step-4-install.png" width="250" alt="The installer was found in Downloads: Install Altium Designer">
+  <img src="docs/assets/step-5-installing.png" width="250" alt="Altium's installer is running in its own window">
+  <img src="docs/assets/step-6-ready.png" width="250" alt="Ready: Open Altium Designer">
+</p>
+
+**5. Open Altium Designer.** When the installer closes, the window says **Ready** and an
+**Altium Designer** app is in Applications. Open it from there, Launchpad or the Dock, like any
+app. Altium Launcher is only needed again for settings and updates.
+
+> [!TIP]
+> On the installer's last page, untick **Launch Altium Designer** and open Altium from the
+> **Altium Designer** app instead. An Altium started by the installer runs, but under the
+> installer's name and Dock icon until you reopen it.
+
+**Updating Altium.** Download the newer `AltiumDesignerSetup….exe` and choose
+**Settings › Update or Reinstall…** in Altium Launcher; your settings and licence stay. The update
+offered inside Altium itself is new in this version and has had little testing.
+
+**Offline installer.** Altium's offline package is untested: unpack it and pick its `Installer.exe`
+with **Choose Installer…**.
 
 **Requirements:** an Apple Silicon Mac, macOS 15 or later, about 10 GB of free disk space, and your
 own Altium Designer licence. Developed and tested on macOS 27 with Altium Designer 26.12; older

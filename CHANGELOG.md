@@ -2,24 +2,11 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
-
-### Fixed
-
-- **Altium started from its installer's last page** ("Launch Altium Designer" left ticked) drew
-  its web pages wrongly, for example License Management, until it was restarted from the Altium
-  Designer app. The launcher switched Altium to its bundled browser only after the installer had
-  closed, too late for that first start. The setting is now applied during the installation, and
-  such an Altium also gets the launcher's start settings and its clean-up helper.
-- **Altium's own update** (the update notification inside Altium) started its installer, which
-  then closed by itself: the helper that tidies up after Altium exits also ended the installer.
-  It now waits for the installer, applies Altium's settings and refreshes the Altium Designer
-  app. Tested with stand-in processes only, not yet with a real update.
-
 ## [1.1.2] - 2026-12-23
 
 ### Added
 
+- **Install steps with screenshots** in the README.
 - **Use Mac shortcuts** (Settings › Keyboard): Command acts as Ctrl in Altium, so Command-S
   saves, and the left Option key is Alt; the right Option key still types special characters.
   Off by default. Takes effect the next time Altium starts.
@@ -34,6 +21,15 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ### Fixed
 
+- **Altium started from its installer's last page** ("Launch Altium Designer" left ticked) drew
+  its web pages wrongly, for example License Management, until it was restarted from the Altium
+  Designer app. The launcher switched Altium to its bundled browser only after the installer had
+  closed, too late for that first start. The setting is now applied during the installation, and
+  such an Altium also gets the launcher's start settings and its clean-up helper.
+- **Altium's own update** (the update notification inside Altium) started its installer, which
+  then closed by itself: the helper that tidies up after Altium exits also ended the installer.
+  It now waits for the installer, applies Altium's settings and refreshes the Altium Designer
+  app. Tested with stand-in processes only, not yet with a real update.
 - **Start-up:** the main window no longer appears small and white, jumps, and then maximizes. It
   maximizes in one step and stays under a plain curtain with a spinner until Altium has drawn it
   (patches 44, 45).
