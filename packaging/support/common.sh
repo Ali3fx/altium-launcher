@@ -38,6 +38,10 @@ loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk -v f="$ALTI
 altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/launcher-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
 # How a running Altium shows up in the process list (Wine sets the Windows path as title).
 RUNNING='^[A-Za-z]:\\.*\\X2\.exe'
+# How Altium's installer shows up there, whoever started it: the set-up window, or Altium's
+# own update. (ALTIUM_LAUNCHER_INSTALLER_PATTERN stands in for it in tests.)
+INSTALLER='(AltiumDesignerSetup|AltiumInstaller|Authorizer)[^\\/]*\.exe'
+[ -z "${ALTIUM_LAUNCHER_INSTALLER_PATTERN:-}" ] || INSTALLER="$ALTIUM_LAUNCHER_INSTALLER_PATTERN"
 
 has_rosetta() { /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; }
 altium_running() { /usr/bin/pgrep -i -f "$RUNNING" >/dev/null; }

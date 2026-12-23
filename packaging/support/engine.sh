@@ -7,6 +7,9 @@
 #   engine.sh display 1|2                 standard or Retina drawing
 #   engine.sh shortcuts mac|windows       Command as Ctrl and left Option as Alt, or as Windows has them
 #   engine.sh install <setup.exe>         run Altium's installer and wait for it
+#   engine.sh installing                  exit status 0 while one of Altium's installers is running
+#   engine.sh installed                   wait for a running installer (Altium's own update), then
+#                                         apply Altium's settings and refresh the Altium Designer app
 #   engine.sh app                         make or refresh the "Altium Designer" app in Applications
 #   engine.sh run <program.exe> [args]    run any other Windows program in the environment
 #   engine.sh spacemouse on|off           3Dconnexion SpaceMouse support inside Altium
@@ -162,12 +165,33 @@ do_prefix() {
 
 # Waits while any installer process is alive (the set-up program unpacks and starts
 # a second one, so waiting for the first is not enough).
+# $$ is left out: this script's own command line can contain the installer's name.
+installer_running() { /usr/bin/pgrep -i -f "$INSTALLER" | /usr/bin/grep -v -x "$$" | /usr/bin/grep -q .; }
+altium_folder_exists() {
+  local dir
+  for dir in "$WINEPREFIX"/drive_c/ProgramData/Altium/Altium\ Designer\ \{*\}; do [ -d "$dir" ] && return 0; done
+  return 1
+}
+# The installer's last page can start Altium, and Altium reads its settings as it starts.
+# So they are applied as soon as the installation's folder exists, not only when the
+# installer has closed: an Altium started with Edge WebView2 draws its web pages (Home,
+# the account strip of License Management) wrongly until it is restarted.
 wait_for_installer() {
+  local early=0
   /bin/sleep 5
-  # $$ is left out: this script's own command line contains the installer's name.
-  while /usr/bin/pgrep -i -f '(AltiumDesignerSetup|AltiumInstaller|Authorizer)[^\\/]*\.exe' | /usr/bin/grep -v -x "$$" | /usr/bin/grep -q .; do
+  while installer_running; do
+    if [ "$early" = 0 ] && altium_folder_exists; then altium_settings >/dev/null 2>&1 && early=1; fi
     /bin/sleep 2
   done
+}
+# Runs the helper that launcher.sh starts beside Altium, for an Altium that something else
+# started (the installer's last page): when it exits, what it leaves behind is stopped,
+# and a crash is reported. In its own session, as in launcher.sh.
+watch_running_altium() {   # log
+  local pid; pid="$(/usr/bin/pgrep -i -f "$RUNNING" | /usr/bin/head -1)"
+  [ -n "$pid" ] || return 0
+  /usr/bin/perl -e 'use POSIX; exit 0 if fork; setsid(); exec @ARGV' \
+    /bin/bash "$HERE/watcher.sh" "$pid" "$WINESERVER" "$RUNNING" "$1" >/dev/null 2>&1
 }
 
 do_install() {
@@ -179,7 +203,11 @@ do_install() {
   /bin/mkdir -p "$LOGDIR"
   local log="$LOGDIR/installer-$(/bin/date +%Y%m%d-%H%M%S).log"
   echo "Altium's installer is opening. Sign in and finish it in its own window."
+  # The WINE_MAC_ and WINE_LOG_ settings are launcher.sh's: an Altium that the installer
+  # starts from its last page inherits this session and should run like any other.
   ( cd "$(dirname "$exe")" && WINEPRELOADERAPPNAME="Altium Installer" WINEDEBUG="fixme-all,err+all" \
+      WINE_MAC_QUIT_CLOSES_WINDOWS=1 WINE_MAC_OPEN_WITH="$WINE" WINE_LOG_ACTIVATION=1 \
+      WINE_MAC_STARTUP_CURTAIN_MS="${WINE_MAC_STARTUP_CURTAIN_MS:-12000}" \
       "$WINE" "$exe" >>"$log" 2>&1 )
   wait_for_installer
   local x2; x2="$(find_x2)"
@@ -187,6 +215,7 @@ do_install() {
   altium_settings || echo "warning: could not apply Altium's own settings; use Re-apply Settings"
   echo "Altium Designer is installed: $(win_path "$x2")"
   do_app || echo "warning: could not make the Altium Designer app; Altium Launcher tries again"
+  watch_running_altium "$log"
 }
 
 # The "Altium Designer" app: a small bundle whose main program is a copy of Wine's loader,
@@ -448,11 +477,17 @@ case "${1:-}" in
   shortcuts)  need_wine; [ "$(prefix_state)" != missing ] || die "No environment yet"
               case "${2:-}" in mac|windows) shortcut_settings "$2" && echo "Shortcuts set. They apply the next time Altium starts." ;; *) die "shortcuts mac|windows" ;; esac ;;
   install)    do_install "${2:-}" ;;
+  installing) installer_running ;;
+  installed)  need_wine
+              while installer_running; do /bin/sleep 2; done
+              [ -n "$(find_x2)" ] || die "Altium Designer is not installed"
+              altium_settings || echo "warning: could not apply Altium's own settings; use Re-apply Settings"
+              do_app ;;
   app)        do_app ;;
   run)        shift; need_wine; [ -n "${1:-}" ] || die "run <program.exe>"; exec "$WINE" "$@" ;;
   spacemouse) case "${2:-}" in on|off) do_spacemouse "$2" ;; *) die "spacemouse on|off" ;; esac ;;
   adopt)      do_adopt "${2:-}" ;;
   stop)       [ -x "$WINESERVER" ] && "$WINESERVER" -k; echo "Stopped." ;;
   uninstall)  do_uninstall ;;
-  *) /usr/bin/sed -n '2,16p' "$0"; exit 2 ;;
+  *) /usr/bin/sed -n '2,19p' "$0"; exit 2 ;;
 esac

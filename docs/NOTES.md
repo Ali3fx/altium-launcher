@@ -1470,3 +1470,31 @@ environment that was adopted by a link stays; only the link goes. Tested on thro
 
 **Offline installer.** Altium's offline package is a ZIP with `Installer.exe`; the engine runs
 any installer from its own folder, so it should work when chosen by hand. Untested.
+
+## Installer-started Altium and Altium's own update (23 Dec, after 1.1.2)
+
+**Seen by the user** after a fresh install of 26.5.1 with "Launch Altium Designer" left ticked:
+the License Management page had tall, narrow text and the account strip lay over the first row.
+Started from the Altium Designer app, the same installation looked right.
+
+**Cause.** `engine.sh install` applied `System.UseWebView2 = 0` only after the installer had
+closed, and the Altium that the installer starts reads its settings before that. Its log shows
+Edge WebView2 at work (`RoGetActivationFactory` for `PlatformTelemetryClient`,
+`RegionPolicyEvaluator`; no ANGLE lines), the app-started one shows the bundled Chromium
+(ANGLE `SwapChain11` lines). WebView2 cannot draw under Wine (patch 27 notes), so pages with web
+parts come out wrong. Not confirmed by a second run with the fix.
+
+**Fix.** `wait_for_installer` applies Altium's settings as soon as
+`ProgramData/Altium/Altium Designer {GUID}` exists. The installer's session carries the
+`WINE_MAC_` settings of `launcher.sh`, and when the installer has closed with an Altium running,
+`watcher.sh` is started for it. Left as it is: that Altium is called "Altium Installer" in the
+menu bar and has the launcher's Dock icon until it is restarted from the app.
+
+**Altium's own update** started `AltiumInstaller.exe` and quit; three seconds later
+`watcher.sh` ran `wineserver -k`, because no Altium was running, and took the installer with it
+(the log ends right after `TInstallerForm` is shown). The watcher now asks
+`engine.sh installing`; if an installer is running it runs `engine.sh installed` (waits for it,
+applies Altium's settings, remakes the Altium Designer app) and then watches the Altium the
+installer started, if any. Tested with stand-in processes (`ALTIUM_LAUNCHER_INSTALLER_PATTERN`
+and a stand-in wineserver): plain exit cleans up after 6 s as before; with an installer the
+clean-up waits for it; with a new Altium it waits for that one. Not yet tried with a real update.
