@@ -44,6 +44,7 @@ check "Direct2D into a Direct3D 11 texture"     "CORRECT"               run d2d_
 check "Direct2D on a swap chain (patch 6)"      "all steps passed"      run d2d_swapchain_probe.exe 10 gdi
 check "GDI drawing into Direct2D (patch 34)"    "GDI INTEROP OK"        run d2d_gdi_interop_probe.exe
 check "Direct2D arcs (patch 37)"                 "ARC OK"                run d2d_arc_probe.exe
+check "Direct2D text under a large zoom (patch 47)" "BIG TEXT OK"       run d2d_bigtext_probe.exe scale=150 repeat=3
 check "icon for a file without extension (patch 38)" "ICON OK"          run assoc_icon_probe.exe
 check "RSA decryption without padding (patch 5)" "plaintext MATCHES"    run bcrypt_rsa_raw_probe.exe
 check "short network-adapter list (patch 15)"   "^[1-4] adapters"       run adapters_probe.exe

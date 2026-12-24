@@ -8,6 +8,7 @@
  * Draws one line of text into a 4096x1536 texture, prints the time per draw and the
  * share of inked pixels, optionally saves the picture at a quarter of the size, then
  * asks for a bitmap larger than the limit and prints the result (not with "nohuge").
+ * "BIG TEXT OK" when text was drawn and the bitmap refused.
  * Build: probes/build.sh d2d_bigtext_probe */
 #define COBJMACROS
 #include <windows.h>
@@ -91,5 +92,6 @@ int main(int argc, char **argv)
     if (nohuge) return 0;
     hr = ID2D1RenderTarget_CreateBitmap(rt, huge, NULL, 0, &bp, &bitmap);
     printf("a 40000x16 bitmap: %s, result %#lx\n", FAILED(hr) ? "refused" : "created", hr);
+    if (dark && FAILED(hr)) printf("BIG TEXT OK\n");
     return 0;
 }

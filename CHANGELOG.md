@@ -4,6 +4,15 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-24
+
+### Fixed
+
+- **Altium closed when a schematic was zoomed far in.** Wine's Direct2D draws a line of text from
+  one texture covering the whole line at the current zoom; past 16384 pixels DXMT handed the
+  request to Metal, which ended the process. Such text is now filled from its outlines, and an
+  oversized bitmap is refused with Direct2D's own error (patch 47). The self-test covers it.
+
 ### Added
 
 - **Performance figures and three short clips** in the README (3D rotation, 2D panning, a dense
@@ -14,13 +23,6 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 - The README's idle figure is now measured on 1.1.2: Altium uses 20–30 % of one core and the Wine
   server about 15 %, depending on what is open. A start that stopped at an empty main window,
   seen once while measuring, is listed under known gaps.
-
-### Fixed
-
-- **Altium closed when a schematic was zoomed far in.** Wine's Direct2D draws a line of text from
-  one texture covering the whole line at the current zoom; past 16384 pixels DXMT handed the
-  request to Metal, which ended the process. Such text is now filled from its outlines, and an
-  oversized bitmap is refused with Direct2D's own error (patch 47). Not in a release yet.
 
 ## [1.1.2] - 2026-12-23
 
@@ -157,6 +159,7 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.1.3]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.0
