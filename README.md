@@ -29,6 +29,12 @@ made for Altium. The approach follows [Recall](https://github.com/AsherJN/recall
 > you install Altium Designer with your own Altium account and licence, through Altium's own
 > installer.
 
+<p align="center">
+  <img src="docs/assets/demo-pcb-3d.gif" width="840" alt="Rotating Altium's Mini PC example board in 3D on a Mac">
+</p>
+<p align="center"><sub>Altium's bundled Mini PC example board, recorded on an M5 Pro MacBook Pro.
+More clips and figures under <a href="#performance">Performance</a>.</sub></p>
+
 ## Features
 
 - **One app to set it all up.** The window installs Rosetta, creates the Windows environment, and
@@ -117,7 +123,8 @@ saved inside Altium's C: drive; files in your Mac's own folders stay).
 
 ## Status
 
-Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
+Developed and tested on an M5 Pro MacBook Pro with macOS 27.2 and Altium Designer 26.12.2. It also
+runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 
 | Works | Notes |
 |---|---|
@@ -137,9 +144,42 @@ Tested on an M5 Pro with macOS 27.2 and Altium Designer 26.12.2:
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
 
-**Known gaps:** idle CPU use of 30–40 % of one core. Microsoft Edge WebView2 cannot draw (it needs
-DirectComposition), so Altium is set to use its bundled CefSharp browser. The app is not notarised.
-Every finding is written up in [`docs/NOTES.md`](docs/NOTES.md).
+### Performance
+
+Measured on 24 December 2026 with release 1.1.2 and Altium Designer 26.12.2 on an M5 Pro MacBook
+Pro (18 cores, 48 GB, macOS 27.2, built-in 120 Hz display), with the example designs that come
+with Altium. One run each; `env/bench_installed.sh` repeats them.
+
+| What | Result |
+|---|---|
+| Start-up | main window after about 45 s, ready after 65–75 s |
+| Opening a 3 MB board, a 7 MB board, a dense schematic | 8 s, 7 s, 10 s |
+| Opening the 50 MB Mini PC board | 22 s |
+| Panning in 2D with 60 mouse moves a second | 52–54 frames a second: schematic, 7 MB board and 50 MB board alike |
+| Zooming in 2D with 30 wheel steps a second | 28 frames a second, one for each step |
+| Rotating in 3D, 7 MB board | about 108 frames a second |
+| Rotating in 3D, 50 MB board | about 38 frames a second |
+| Idle, one project open | Altium uses 20–25 % of one core |
+| Idle, four documents open | Altium uses about 30 % of one core, the Wine server about 15 % |
+
+The 2D figures are limited by the test's input rate, not by drawing. Start-up and loading are
+Altium's own Windows code running under Rosetta.
+
+<p align="center">
+  <img src="docs/assets/demo-pcb-2d.gif" width="840" alt="Panning and zooming the Mini PC example board in 2D">
+</p>
+<p align="center">
+  <img src="docs/assets/demo-schematic.gif" width="840" alt="Panning and zooming a dense FPGA schematic">
+</p>
+
+**Known gaps:** Altium is never fully idle: with documents open it and the Wine server together
+use about 45 % of one core, which is under 3 % of an 18-core Mac but costs battery (Altium's
+background threads poll every millisecond, and Wine wakes them that often; Windows rounds such
+sleeps to its 15.6 ms timer tick). Once during these measurements, a start 17 seconds after
+closing Altium stopped at an empty main window; ending Altium and opening it again worked, and the
+cause is not known yet. Microsoft Edge WebView2
+cannot draw (it needs DirectComposition), so Altium is set to use its bundled CefSharp browser.
+The app is not notarised. Every finding is written up in [`docs/NOTES.md`](docs/NOTES.md).
 
 ## Building from source
 
@@ -183,7 +223,7 @@ runner (Actions › Release build › Run workflow).
 | `packaging/` | the app: launcher, SwiftUI set-up window (`setup/`), set-up engine (`support/engine.sh`), `make_app.sh`, `make_release.sh`, `selftest.sh`, `publish_release.sh` |
 | `spacemouse/` | 3Dconnexion bridge: Mac helper + TDxInput COM stand-in for Altium |
 | `probes/` | small Windows test programs used to find and check each fix (`probes/build.sh`) |
-| `env/` | development scripts for a Wine environment in `~/altium-wine` (run, trace, benchmark) |
+| `env/` | development scripts for a Wine environment in `~/altium-wine` (run, trace, benchmark); `bench_installed.sh` measures an installed Altium Launcher |
 | `docs/NOTES.md` | the full investigation log |
 
 ## The Wine patches

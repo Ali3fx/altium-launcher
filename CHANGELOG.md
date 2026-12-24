@@ -2,6 +2,19 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Performance figures and three short clips** in the README (3D rotation, 2D panning, a dense
+  schematic), measured on release 1.1.2 with `env/bench_installed.sh`.
+
+### Changed
+
+- The README's idle figure is now measured on 1.1.2: Altium uses 20–30 % of one core and the Wine
+  server about 15 %, depending on what is open. A start that stopped at an empty main window,
+  seen once while measuring, is listed under known gaps.
+
 ## [1.1.2] - 2026-12-23
 
 ### Added

@@ -1498,3 +1498,69 @@ applies Altium's settings, remakes the Altium Designer app) and then watches the
 installer started, if any. Tested with stand-in processes (`ALTIUM_LAUNCHER_INSTALLER_PATTERN`
 and a stand-in wineserver): plain exit cleans up after 6 s as before; with an installer the
 clean-up waits for it; with a new Altium it waits for that one. Not yet tried with a real update.
+
+## Idle processor use: why (23 Dec)
+
+Wine's `NtDelayExecution` sleeps for exactly the time asked and `NtSetTimerResolution` is a stub
+that always answers 1 ms; `timeBeginPeriod` does nothing. Windows ends sleeps and wait timeouts
+on its timer tick, 15.625 ms apart, unless the process asked for a finer resolution. So a
+`Sleep(1)` polling loop runs 64 times a second on Windows and about 800-1000 times here, and
+Altium has about ten such threads when idle (7 Dec notes). Alertable sleeps and timed waits also
+go through the Wine server, which is why the server shows up in the idle figure.
+
+An attempt to round sleeps and wait timeouts up to such a tick cut a test program's wake-ups from
+about 800 to 64 a second, but Altium then stopped at its start-up window, twice. It was taken out
+again and is not in this repository.
+
+## Measurements on release 1.1.2, and one stuck start (24 Dec)
+
+**Why.** The user wanted the README's idle figure checked and performance figures and clips for
+the public page. Another project doing the same thing turned up the same day:
+lazy-jubei/altium-wine (public since 4 Oct, macOS and Linux, Altium 17 and 26, DXVK by default).
+My search on 23 Dec had missed it.
+
+**How.** `env/bench_installed.sh` (the older `env/` scripts expect the `~/altium-wine` layout):
+four probes copied into the installed environment, `WINE_MAC_FRAME_STATS=1` in `launch.env`, both
+removed afterwards. M5 Pro MacBook Pro, 18 cores, 48 GB, macOS 27.2.1, built-in display at 120 Hz,
+Altium 26.12.2.9, the installed 1.1.2 release files. One run each.
+
+| What | Result |
+|---|---|
+| Start-up | main window after 43.5 s; quiet after about 70 s and 82 CPU-s (7 Dec: 64 s, 83 CPU-s) |
+| Open SL1 Spartan board, 3.2 MB | 7.6 s wall, 7.0 + 1.8 CPU-s |
+| Open PC4-SODIMM board, 6.8 MB | 6.6 s wall, 7.4 + 2.2 CPU-s |
+| Open SL_FPGA_Auto_2E schematic, 0.3 MB (first schematic of the session) | 10.1 s wall, 6.6 + 2.1 CPU-s |
+| Open MiniPC board, 50 MB | 22.2 s wall, 23.0 + 6.0 CPU-s |
+| 2D pan, 60 moves/s offered | 53 fps schematic, 54 fps 6.8 MB board, 52 fps 50 MB board |
+| 2D zoom, 30 wheel steps/s offered | 28 fps on all three (one frame per step) |
+| 3D orbit, 6.8 MB board | 108 fps (3D zoom 150-200) |
+| 3D orbit, 50 MB board | 38 fps (7 Dec: 33) |
+| Idle, sample project only, after start-up | Altium 20-25 % of a core (Wine server not read) |
+| Idle, four documents open | Altium 30 % (27-42), Wine server 15 %, 31,000 context switches/s |
+
+The load times are higher than on 7 Dec (4.3 + 1.4, 3.0 + 0.8 and 0.7 + 0.3 CPU-s for the first
+three). Not explained: a different Altium build (26.12.2), a project already open, and first use
+of each editor in the session all differ. The drawable wait is 0 ms everywhere, so nothing waits
+for the display. The idle figure of 7 Dec (30-40 %) therefore still holds, and is about 45 % with
+the Wine server counted; the user had expected it to be lower.
+
+In `env/cpu_timeline.sh` and my first idle reading, `pgrep -f 'bin/wineserver'` matched
+`watcher.sh` (the server's path is one of its arguments) and reported 0 %; the new script anchors
+the pattern at the end.
+
+**One stuck start.** Sequence: start 1 fine; close through `close_altium.exe`; 17 s later start 2,
+with `windows_all.exe` polling every 2 s as in start 1. The main window was shown after 43.5 s
+(`activation: ... show [TDocumentForm]`), then nothing: 0 % CPU, CPU time fixed at 59 s (a good
+start uses about 82 s), the window did not answer `WM_GETTEXT` within 300 ms, eight CefSharp
+processes alive. `sample`: the process's first Wine thread sits in `NtWaitForSingleObject` >
+`server_wait`; no thread is in `wait_message_reply`; nine threads wait for messages. After four
+minutes it was ended with `engine.sh stop`; start 3, without probes or `launch.env`, was normal.
+These are the release files. The stop during the 23 Dec timer experiment looked different (main
+thread in `NtUserSetWindowPos` > `send_message`), but a start can evidently stop at this point
+without any change to Wine. Suspects, none tested: the short gap after the previous session (the
+watcher ends the Wine server 10 s after Altium exits), the polling probe sending `WM_GETTEXT`
+during start-up, a network wait on the UI thread.
+
+**Clips.** `docs/assets/demo-pcb-3d.gif`, `demo-pcb-2d.gif`, `demo-schematic.gif`: the Altium
+window recorded with ffmpeg (avfoundation, cropped to the window), 960 px wide, 10-12 frames a
+second, the account name at the top right covered. Raw recordings deleted.
