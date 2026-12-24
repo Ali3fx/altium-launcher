@@ -1,0 +1,91 @@
+--- a/dlls/d2d1/bitmap.c
++++ b/dlls/d2d1/bitmap.c
+@@ -480,6 +480,13 @@
+     if (!check_bitmap_options(desc->bitmapOptions))
+         return E_INVALIDARG;
+ 
++    /* Direct3D would refuse the texture; DXMT passes it on to Metal, which ends the process. */
++    if (size.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || size.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
++    {
++        WARN("Bitmap size %ux%u exceeds the maximum texture size.\n", size.width, size.height);
++        return D2DERR_MAX_TEXTURE_SIZE_EXCEEDED;
++    }
++
+     texture_desc.Width = size.width;
+     texture_desc.Height = size.height;
+     if (!texture_desc.Width || !texture_desc.Height)
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -1756,11 +1756,23 @@
+     context->glyph_cache_bytes += entry->bytes;
+ }
+ 
+-static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *context,
++/* A glyph run is drawn from one texture that covers the whole run in device pixels,
++ * however little of it is visible. Under a large zoom that texture has no upper bound:
++ * Altium's schematic editor zooms with the transform, not the font size, and a line of
++ * text reached 50897 pixels. Direct3D refuses a texture above 16384, and DXMT passes the
++ * request on to Metal, whose validation ends the process. Below that limit a run still
++ * costs its area in memory twice (alpha values, texture), and a few such runs push each
++ * other out of the glyph cache on every frame.
++ * Past either limit the caller fills the outlines instead, as for large font sizes. */
++#define D2D_GLYPH_RUN_BITMAP_MAX_BYTES (32 * 1024 * 1024)
++
++/* Returns FALSE if the run is too large to be drawn from a bitmap; nothing is drawn then. */
++static BOOL d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *context,
+         D2D1_POINT_2F baseline_origin, const DWRITE_GLYPH_RUN *glyph_run, ID2D1Brush *brush,
+         DWRITE_RENDERING_MODE rendering_mode, DWRITE_MEASURING_MODE measuring_mode,
+         DWRITE_TEXT_ANTIALIAS_MODE antialias_mode)
+ {
++    BOOL drawn = TRUE;
+     ID2D1RectangleGeometry *geometry = NULL;
+     ID2D1BitmapBrush *opacity_brush = NULL;
+     D2D1_BITMAP_PROPERTIES bitmap_desc;
+@@ -1812,7 +1824,8 @@
+             &IID_IDWriteFactory2, (IUnknown **)&dwrite_factory)))
+     {
+         ERR("Failed to create dwrite factory, hr %#lx.\n", hr);
+-        return;
++        free(cache_data);
++        return TRUE;
+     }
+ 
+     hr = IDWriteFactory2_CreateGlyphRunAnalysis(dwrite_factory, glyph_run, (DWRITE_MATRIX *)&m,
+@@ -1849,6 +1862,14 @@
+ 
+     if (texture_type == DWRITE_TEXTURE_CLEARTYPE_3x1)
+         bitmap_size.width *= 3;
++    if (bitmap_size.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
++            || bitmap_size.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
++            || (UINT64)bitmap_size.width * bitmap_size.height > D2D_GLYPH_RUN_BITMAP_MAX_BYTES)
++    {
++        TRACE("Glyph run bitmap of %ux%u is too large, using outlines.\n", bitmap_size.width, bitmap_size.height);
++        drawn = FALSE;
++        goto done;
++    }
+     if (!(opacity_values = calloc(bitmap_size.height, bitmap_size.width)))
+     {
+         ERR("Failed to allocate opacity values.\n");
+@@ -1920,6 +1941,7 @@
+     free(cache_data);
+     if (analysis)
+         IDWriteGlyphRunAnalysis_Release(analysis);
++    return drawn;
+ }
+ 
+ static void d2d_device_context_draw_glyph_run(struct d2d_device_context *context,
+@@ -2013,11 +2035,10 @@
+         }
+     }
+ 
+-    if (rendering_mode == DWRITE_RENDERING_MODE_OUTLINE)
++    if (rendering_mode == DWRITE_RENDERING_MODE_OUTLINE
++            || !d2d_device_context_draw_glyph_run_bitmap(context, baseline_origin, glyph_run, brush,
++                    rendering_mode, measuring_mode, antialias_mode))
+         d2d_device_context_draw_glyph_run_outline(context, baseline_origin, glyph_run, brush);
+-    else
+-        d2d_device_context_draw_glyph_run_bitmap(context, baseline_origin, glyph_run, brush,
+-                rendering_mode, measuring_mode, antialias_mode);
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_device_context_DrawGlyphRun(ID2D1DeviceContext6 *iface,

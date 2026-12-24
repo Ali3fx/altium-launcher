@@ -1564,3 +1564,107 @@ during start-up, a network wait on the UI thread.
 **Clips.** `docs/assets/demo-pcb-3d.gif`, `demo-pcb-2d.gif`, `demo-schematic.gif`: the Altium
 window recorded with ffmpeg (avfoundation, cropped to the window), 960 px wide, 10-12 frames a
 second, the account name at the top right covered. Raw recordings deleted.
+
+## Against Parallels on the same Mac (24 Dec)
+
+**Why.** A reader asked how this compares with Altium in a Parallels virtual machine. The user's
+Mac has one: Parallels Desktop 27.1, Windows 11 on ARM, 10 cores and 24 GB assigned, the same
+Altium Designer 26.12.2.9. Windows on ARM runs Altium's x86 code through its own translator, as
+Rosetta does here.
+
+**Method, the same on both sides.** M5 Pro, lid closed, an external 4608x2592 display at 60 Hz, so
+60 frames a second is the ceiling. Altium's window sized so that the document view is 2800x1900
+pixels on both (`bench_drive.exe size`). Input from `probes/bench_drive.exe`, the same program
+on both: 120 mouse moves a second on a fixed 740x440 pixel path, or Ctrl+wheel steps, scheduled
+against the performance counter after `timeBeginPeriod(1)` (Windows rounds `Sleep`, Wine does
+not). Frames: `ffmpeg` captures the screen at 60 a second, cropped to the inside of the view,
+without the pointer, and hashes every frame (`-f framemd5`); a changed hash is a new picture.
+Nothing is saved but hashes. A check of which window is on top at the region runs before and
+after each test. Loading: from the start of work to quiet (the rule of `bench_installed.sh`),
+from inside Windows with `probes/bench_quiet.exe`, on the Mac from outside. One or two runs each.
+
+| | Launcher (Wine) | Parallels |
+|---|---|---|
+| Start-up: main window, ready | 43 s, 63 s | 53 s, 70 s (without a licence, see below) |
+| Open the 7 MB board | 6.6 s | 9.4 s |
+| Open the dense schematic | 10.1 s | 18.1 s |
+| Open the 50 MB board | 22.2 s | 33.2 s |
+| Open an 18 MB board (Bluetooth Sentinel) | 6.1 s | 8.4 s |
+| Open a 1.5 MB board (WiFi) | 5.6 s | 3.8 s (+1.3 s hand-over) |
+| Pan, 1.5 MB board | 58-60 | 60 |
+| Pan, 7 MB board | 53-58 | 60 |
+| Pan, 50 MB board, 2D | 60 | 30 as opened, 17 after zooming |
+| Zoom at 60 steps/s, 50 MB board, 2D | 60 | 44-46 |
+| Zoom at 30 steps/s, 7 MB board | 18 | 30 |
+| Pan, dense schematic | 58-60 | 60 |
+| Zoom at 30 steps/s, dense schematic | 29 | 30 |
+| Rotate in 3D, 50 MB board | 30-31 | 13 |
+| Pan in 3D, 50 MB board | 31-32 | 13 |
+| Zoom in 3D, 50 MB board | 34 | 32 |
+| Rotate in 3D, 7 MB board | 56-59 | 52 (3D mode not confirmed by a picture) |
+| Idle, several documents open: what the Mac spends | about 45 % of a core (Altium 30, Wine server 15) | about 43 % of a core (the VM process) |
+| Idle: Altium's own process | 30 % of a core | 3 % of a core |
+| Memory | 6-7 GB | 27 GB for the VM |
+
+The launcher's first three load times are this morning's (first open); repeated today they took
+5.1, 1.5 and 8.1 s because Altium had them from the earlier session, so only first opens are
+compared. In Windows the files were opened through their file association (`start`), since
+Altium there ignores a posted `WM_DROPFILES`; the 1.3-1.8 s that hand-over takes is not counted.
+
+**What it says.** Loading is faster here by a quarter to a half, except for the smallest board.
+The heavy board is where the two differ most: 2D panning holds the display rate here and falls
+to 17-30 in the VM; 3D rotation is 30 against 13. Light documents reach the display rate on
+both. Zooming the 7 MB board is slower here (18 against 30). Idle costs the Mac the same on
+both: the VM's Altium is quiet, but the VM itself is not.
+
+**Limits of this run.**
+- The VM's Altium had been suspended since 9 Dec. Some minutes after resuming, its title changed
+  to "No License", and after that the keys for 2D/3D and fit no longer worked there. The loads
+  and the first view tests came before that; the 3D figures after it, with the view state
+  checked by a picture. Its start-up was timed without a licence (16 CPU-s against 83 here), so
+  that row is not like for like. The user has to take the licence again inside the VM.
+- Runs in the VM in which nothing moved (a stray pop-up menu after a right-button drag, or a
+  window over the VM) were discarded.
+- A 60 Hz display hides everything above 60. On the built-in 120 Hz display this morning the
+  7 MB board rotated at 108 a second here.
+
+**A crash found on the way, and its fix (patch 47).** Ctrl+wheel at 60 steps a second on the
+dense schematic (forty steps in) ended Altium here: `MTLTextureDescriptor has width (50897)
+greater than the maximum allowed size of 32768`, a Metal validation abort, then `Exception frame
+is not in stack limits`. At 30 steps a second (twenty in) it survived.
+
+*Cause.* Wine's Direct2D draws a glyph run from one alpha texture that covers the whole run in
+device pixels, visible or not (`d2d_device_context_draw_glyph_run_bitmap`). Altium's schematic
+editor zooms with the transform and keeps the font small, so the texture grows with the zoom
+without a bound. Wine's DirectWrite never recommends outlines (`if (0 && ppem >= ...)` in
+`dwritefontface_GetRecommendedRenderingMode`), so every run takes this path. wined3d refuses a
+texture above 16384 and the text is merely missing; DXMT passes the size on to Metal, whose
+descriptor validation ends the process. `d2d_bench.exe textsize=12 scale=1500` reproduces it
+without Altium, with the same message.
+
+*Fix.* A run whose texture would exceed 16384 pixels either way, or 32 MB, is filled from its
+outlines (`d2d_device_context_draw_glyph_run_outline`, there all along but never reached). And
+`d2d_bitmap_create` refuses a larger size with `D2DERR_MAX_TEXTURE_SIZE_EXCEEDED`, for bitmaps
+the program itself asks for. That this is the code Windows returns is from its description, not
+checked on Windows.
+
+*Checked* with `probes/d2d_bigtext_probe.exe` in the test application, old against new
+`d2d1.dll`: the picture of a 30-character line at zoom 100 is the same from the bitmap (old) and
+from outlines (new); zoom 150 to 2000 ended the process before and draws now; the 40000-pixel
+bitmap is refused with 0x8899000f.
+
+Then in Altium, with the two files installed in the user's application: the dense schematic,
+Ctrl+wheel at 60 steps a second (the test that ended it) twice, then 120 and 200 steps a second
+(80 and 133 steps in): Altium stays up, no Metal message in the log, 28-32 pictures a second at
+60 steps a second, 30 at 30, panning still at the display's 60. One zoom test right after
+opening the document showed no change for six seconds and was normal on two repeats; not
+explained. How the outline text looks at the deepest zoom was not looked at in Altium, only in
+the probe.
+
+*Cost.* Outlines are slow in Wine's Direct2D: 24 ms for a 30-character run, 80 ms for 60
+characters (the triangulation is worse than linear), every frame, where a cached bitmap run takes
+about 3 ms. It only applies to text larger than the limits, of which little fits on screen.
+Splitting long runs or keeping their geometry would be the next step if it shows.
+
+New probes: `bench_drive.c` (input, window size, view rectangle), `bench_quiet.c` (timing inside
+Windows), `d2d_bigtext_probe.c` (text under a large zoom).

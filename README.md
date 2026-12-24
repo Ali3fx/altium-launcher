@@ -129,7 +129,7 @@ runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 | Works | Notes |
 |---|---|
 | Install, sign-in, licensing at start-up | the licence lease is returned on exit (patch 15) |
-| Schematic and PCB editing, 3D view, outputs, saving | Direct3D 11 through DXMT; Direct2D fixes (patches 6, 7, 9, 21, 23) |
+| Schematic and PCB editing, 3D view, outputs, saving | Direct3D 11 through DXMT; Direct2D fixes (patches 6, 7, 9, 21, 23, 47) |
 | Mac window behaviour | one Dock icon, native title bar and full screen, smooth dragging, tiling (16–22) |
 | Floating panels resize by their edges | patch 25 |
 | Opening projects (File › Open Project) | patch 33 |

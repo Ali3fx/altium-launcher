@@ -15,6 +15,13 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
   server about 15 %, depending on what is open. A start that stopped at an empty main window,
   seen once while measuring, is listed under known gaps.
 
+### Fixed
+
+- **Altium closed when a schematic was zoomed far in.** Wine's Direct2D draws a line of text from
+  one texture covering the whole line at the current zoom; past 16384 pixels DXMT handed the
+  request to Metal, which ended the process. Such text is now filled from its outlines, and an
+  oversized bitmap is refused with Direct2D's own error (patch 47). Not in a release yet.
+
 ## [1.1.2] - 2026-12-23
 
 ### Added
