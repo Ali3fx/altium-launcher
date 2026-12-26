@@ -57,7 +57,7 @@ notes="$out/notes.md"
    open **Altium Designer** from Applications like any app.
 
 Needs an Apple Silicon Mac, macOS 15 or later (tested on macOS 27), about 10 GB free, and your own
-Altium account and licence. Updating: replace the app; your Windows environment and Altium stay.
+Altium account and licence. Your Windows environment and Altium stay when the app is updated.
 
 The third-party sources archive holds the exact Wine (CrossOver 26.3), GnuTLS, Nettle and FreeType
 sources this build was made from; the patches are in this tag's source code.
