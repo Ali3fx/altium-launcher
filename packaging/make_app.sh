@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
-APP_VERSION=1.1.3
+APP_VERSION=1.1.4
 # The Windows environment is refreshed by Wine whenever this file's time changes.
 # Keep it fixed while Wine's own files (not ours) stay the same; change it to force
 # a refresh of existing environments after a Wine upgrade.

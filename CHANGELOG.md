@@ -4,6 +4,8 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-26
+
 ### Fixed
 
 - **Side panels that stayed black** (the Properties panel black, sometimes with a second copy of
@@ -214,6 +216,7 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.1.4]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.4
 [1.1.3]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.1
