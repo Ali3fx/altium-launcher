@@ -123,6 +123,9 @@ if ! /usr/bin/pgrep -i -f '^[A-Za-z]:\\.*\\X2\.exe' >/dev/null; then
     "trash=.*/apps/Altium Designer\.app trash=.*/selftest-home trash=.*/selftest-home/logs" \
     /bin/sh -c "'$E' uninstall | grep '^trash=' | tr '\n' ' '"
 fi
+# The app's own update, with a throwaway copy of the set-up program and a stand-in release
+# served on this Mac (env/update_test.sh): neither GitHub nor an installed app is touched.
+check "Altium Launcher updates itself (stand-in release)" "UPDATE OK" "$proj/env/update_test.sh" "$app"
 cleanup
 if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; fi
 exit "$fails"

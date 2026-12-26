@@ -4,7 +4,9 @@ name: Release build
 # existing tag. Started by hand: Actions > Release build > Run workflow.
 # packaging/publish_release.sh does the same on a Mac. macOS runner minutes cost 10x on
 # private repositories. The SpaceMouse helper needs 3DxWare for macOS, which runners
-# lack, so builds made here leave it out.
+# lack, so builds made here leave it out. They are also not signed with the update key
+# (it lives in the Keychain of the Mac that makes releases), so Altium Launcher offers
+# them as a download and does not install them itself.
 
 on:
   workflow_dispatch:

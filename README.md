@@ -60,7 +60,8 @@ More clips and figures under <a href="#performance">Performance</a>.</sub></p>
 - **Settings in one place:** updating Altium, display scaling, keyboard shortcuts, SpaceMouse,
   logs, maintenance, and **Uninstall**, which moves Altium, its environment and the logs to the
   Trash.
-- **Update checks** against this project's releases (Altium Launcher › Check for Updates…).
+- **Updates itself:** Altium Launcher › Check for Updates… downloads a new release, checks its
+  signature, replaces the app and opens it again.
 
 ## Install
 
@@ -116,7 +117,8 @@ macOS versions are untried.
 
 **Where things are:** the Windows environment and Altium live in
 `~/Library/Application Support/Altium Launcher` (Altium's C: drive is `prefix/drive_c`), logs in
-`~/Library/Logs/Altium Launcher`. To update, replace the app; your environment and Altium stay.
+`~/Library/Logs/Altium Launcher`. To update, choose **Altium Launcher › Check for Updates…** (or
+replace the app by hand); your environment and Altium stay.
 To remove everything, quit Altium and choose **Settings › Uninstall…**: the Altium Designer app,
 those two folders and, if you like, Altium Launcher itself move to the Trash (so does anything
 saved inside Altium's C: drive; files in your Mac's own folders stay).

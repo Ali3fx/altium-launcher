@@ -2123,3 +2123,69 @@ A trap for whoever drives Altium with `probes/drag_splitter.c`: when the panel i
 unpinned the dock's splitter is hidden but still takes the drag, and widens the strip
 that holds the edge tabs (56 px) into an empty band. Check that the splitter is visible
 first; dragging it back by the same amount puts the strip right.
+
+## Altium Launcher updates itself (26 Dec; after 1.1.4)
+
+Until 1.1.4 an update meant downloading the disk image and replacing the app by hand (and
+"Open Anyway" in Privacy & Security again, because a browser download is quarantined).
+`packaging/setup/Updates.swift` now does it: **Check for Updates…** (and the quiet check
+once a day when the window opens) offers **Install Update** with the release notes'
+bullets.
+
+What it does, in order: asks the engine whether Altium is open and stops if it is (the
+update replaces the Wine Altium runs on); downloads `Altium-Launcher-<version>.dmg` from
+the release; checks its signature (below) and compares its SHA-256 with the `digest`
+GitHub's API lists for that file;
+mounts the image at a random point under `/Volumes`; checks that the app in it has this
+app's bundle identifier, the offered version and a macOS requirement this Mac meets;
+copies it next to the installed app (`.Altium Launcher update.app`); checks the copy's
+code signature; asks the engine once more, runs `engine.sh stop`, swaps the copy in with
+`replaceItemAt` and opens it once the old process has gone. A failure anywhere leaves the
+installed app as it was. The image is only taken from
+`https://github.com/Ali3fx/altium-launcher/releases/download/`.
+
+Where the app cannot replace itself (opened from the disk image or from the read-only
+copy macOS runs a fresh download from, or in a folder it cannot write to), or the release
+has no image with a digest, the offer opens the release page as before.
+
+`AltiumLauncher --update [--no-relaunch]` does the same without asking.
+
+**The update key.** The app is signed ad hoc, so there is no developer identity to
+compare, as Recall (AsherJN/recall, the model for this) does with its Developer ID team
+and notarisation. GitHub's checksum comes from the same release as the image: it catches
+a damaged download, not a release put up by someone who got into the GitHub account. So
+releases are signed with a key of our own, as Sparkle does: Ed25519, the public half in
+`Updates.swift` (`updateKey`), the private half in the login Keychain of the Mac that
+makes the releases (item "Altium Launcher update key"; `packaging/update_key.sh create |
+public | sign | verify`, arithmetic in `update_key.swift`). The signature is over the
+image's SHA-256 written as 64 hex digits and is published as
+`Altium-Launcher-<version>.dmg.sig`; `publish_release.sh` checks before the build that
+the Keychain's key is the one in the app, signs the image and verifies the signature.
+The app installs a release itself only with a valid signature; GitHub's checksum is
+checked too when the API lists one. A release without a signature gets the old offer
+(open the release page). If the key is ever lost, a new one goes into the app and people
+download that one release by hand.
+
+**Checked.** `env/update_test.sh` (in the self-test): a throwaway copy of the set-up
+program updates itself from a stand-in release served on this Mac. Wrong checksum
+refused, a release without a signature not installed, one signed with another key
+refused, another app in the image refused, no update while Altium is open, a good update
+swaps the app and opens it (the stand-in writes a marker), nothing left behind. The test
+signs with a key made for the run, which the copy is told to use
+(`ALTIUM_LAUNCHER_UPDATE_KEY`, honoured only under a test feed); the same seven cases
+also pass with releases signed from the Keychain and the app checking with its built-in
+key. By hand:
+a full-size update in a test folder (the replaced app identical to the image's, its Wine
+runs the Direct3D 9 test), the windowed path with the offer and the progress window
+photographed, and a throwaway 1.0.0 copy that updated itself from the real 1.1.4 release
+on GitHub in 20 s and ended identical to the installed 1.1.4.
+
+**Found on the way.** With a sheet up (Settings, About) AppKit ignores
+`NSApp.terminate`, so the app swapped itself and then stayed open with the helper waiting
+for it to go; it now exits outright after the swap. And `CFFIXED_USER_HOME` does not move
+an app's preferences: a test copy with the real bundle identifier wrote `lastUpdateCheck`
+into the installed app's preferences. Test copies have their own identifier since.
+
+**Not done.** People who only open the Altium Designer app never see the launcher's
+window, so they are not told about updates. The 1.1.x apps have no updater: getting to
+the first version with it is one more manual download.

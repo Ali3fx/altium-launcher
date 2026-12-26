@@ -5,7 +5,9 @@
 #
 # The version is APP_VERSION in make_app.sh; CHANGELOG.md needs a "## [x.y.z]" section
 # for it, which becomes the release notes. Steps: build Wine from scratch and the app
-# (make_release.sh, with the self-test), write the disk image, collect the third-party
+# (make_release.sh, with the self-test), write the disk image, sign it with the update
+# key in this Mac's Keychain (update_key.sh; Altium Launcher installs only signed
+# releases by itself), collect the third-party
 # sources the Wine in it was built from (the LGPL asks for them to be offered with the
 # binaries), checksum everything, tag the commit, push the tag and create the draft.
 # Review the draft on GitHub and publish it there.
@@ -24,10 +26,15 @@ cd "$proj"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists"
 grep -q "^## \[$version\]" CHANGELOG.md || die "CHANGELOG.md has no '## [$version]' section"
 command -v gh >/dev/null || die "needs the GitHub CLI (gh)"
+# Before the long build: the key that the app in this release will check updates with.
+[ "$("$here/update_key.sh" public)" = "$(/usr/bin/sed -n 's/.*static let updateKey = "\([A-Za-z0-9+\/=]*\)".*/\1/p' "$here/setup/Updates.swift")" ] ||
+  die "the update key in the Keychain is not the one in setup/Updates.swift"
 
 out="$BUILDROOT/release/$version"; /bin/rm -rf "$out"; mkdir -p "$out"
 dmg="$out/Altium-Launcher-$version.dmg"
 "$here/make_release.sh" $rebuild --dmg "$dmg"
+"$here/update_key.sh" sign "$dmg" > "$dmg.sig"
+"$here/update_key.sh" verify "$dmg" "$dmg.sig" || die "the disk image's signature does not verify"
 
 sources="$out/Altium-Launcher-$version-third-party-sources.tar"
 /usr/bin/tar -cf "$sources" -C "$BUILDROOT/downloads" crossover-sources-26.3.0.tar.gz \
@@ -62,6 +69,6 @@ NOTES
 git tag -a "$tag" -m "Altium Launcher $version"
 git push origin "$tag"
 gh release create "$tag" --draft --verify-tag --title "Altium Launcher $version" --notes-file "$notes" \
-  "$dmg" "$sources" "$out/SHA256SUMS.txt"
+  "$dmg" "$dmg.sig" "$sources" "$out/SHA256SUMS.txt"
 echo "Draft release $tag created; review and publish it on GitHub:"
 gh release view "$tag" --json url --jq .url

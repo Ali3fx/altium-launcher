@@ -12,6 +12,8 @@
 //   AltiumLauncher --windows-icon X2.exe out.icns   a Windows program's icon as .icns (WindowsIcon.swift)
 //   AltiumLauncher --uninstall [--all]        what Settings › Uninstall does, without asking: Altium
 //       Designer, the Windows environment and the logs go to the Trash; with --all this app too
+//   AltiumLauncher --update [--no-relaunch]   what Check for Updates… › Install Update does, without
+//       asking: installs the newest release over this app and opens it again
 //   AltiumLauncher --show settings|activity|help|about   open with that sheet up (for checking
 //       how it looks in a live, selected window; does not offer to move to Applications)
 //   AltiumLauncher --snapshot out.png [state] [light|dark]
@@ -76,11 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         help.addItem(withTitle: "Project on GitHub", action: #selector(openProjectPage), keyEquivalent: "")
         helpItem.submenu = help
         NSApp.mainMenu = main
-        Updates.checkInBackground(current: model.appVersion)
+        Updates.checkInBackground(model: model)
     }
 
     @objc func showAbout() { model.sheet = .about }
-    @objc func checkForUpdates() { Updates.checkNow(current: model.appVersion) }
+    @objc func checkForUpdates() { Updates.checkNow(model: model) }
     @objc func showSettings() { model.sheet = .settings }
     @objc func showHelp() { model.sheet = .help }
     @objc func openProjectPage() { NSWorkspace.shared.open(Updates.projectPage) }
@@ -257,6 +259,35 @@ if arguments.contains("--uninstall") {
         moved.forEach { print("Moved to the Trash: \($0)") }
         if code == 0 { failed.forEach { FileHandle.standardError.write(Data(($0 + "\n").utf8)) } }
         exit(code != 0 || !failed.isEmpty ? 1 : 0)
+    }
+    RunLoop.main.run()
+}
+
+if arguments.contains("--update") {
+    setvbuf(stdout, nil, _IOLBF, 0)   // each line as it happens, also into a pipe
+    Task { @MainActor in
+        let model = Model()
+        guard let release = await Updates.latestRelease() else { print("Could not check for updates."); exit(1) }
+        guard Updates.isNewer(release.version, than: model.appVersion) else {
+            print("Altium Launcher \(model.appVersion) is the newest release."); exit(0)
+        }
+        let bundle = URL(fileURLWithPath: model.appPath)
+        do {
+            try await UpdateInstaller.install(release, over: bundle, engine: model.engine) { stage in
+                switch stage {
+                case .downloading(let part): if Int(part * 100) % 10 == 0 { print("Downloading \(release.version): \(Int(part * 100)) %") }
+                case .checking: print("Checking the download")
+                case .installing: print("Installing")
+                }
+            }
+        } catch {
+            let reason = (error as? UpdateError)?.text ?? error.localizedDescription
+            FileHandle.standardError.write(Data((reason + "\n").utf8))
+            exit(1)
+        }
+        print("Altium Launcher is now \(release.version).")
+        if !arguments.contains("--no-relaunch") { UpdateInstaller.relaunch(bundle) }
+        exit(0)
     }
     RunLoop.main.run()
 }

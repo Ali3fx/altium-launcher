@@ -4,62 +4,21 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+### Added
+
+- Altium Launcher updates itself: **Check for Updates…** downloads the new version, checks its
+  signature, replaces the app and opens it again.
+
 ## [1.1.4] - 2026-12-26
 
 ### Fixed
 
-- **Side panels that stayed black** (the Properties panel black, sometimes with a second copy of
-  the PCB tool bar in it, until the main window was resized). Two causes, both reproduced in a
-  test and fixed in patch 48: a panel whose drawing was paused before it first painted never
-  painted afterwards and carried the pixels from under the PCB view to its dock; and the black
-  that the driver paints under a Direct3D view when it goes away also went into a panel that was
-  paused at that moment. The self-test covers both. Not yet confirmed in Altium itself.
-- **A side panel that showed black, or the panel of another tab, after its width was changed**
-  (Properties showing the Components list at an old width until something was clicked). Wine
-  gave a WPF panel a new, empty view each time it was resized and put it in front; what showed
-  through was whatever lay underneath. A window's OpenGL surfaces now share one view, and the
-  view of a window whose drawing is paused stays on screen until the window is hidden
-  (patch 49). Reproduced and fixed in a model of two tabbed WPF panels, and checked in Altium
-  26.12 by resizing the Properties panel, squeezing it small and expanding it.
-- **Properties showing the Components list after a tab switch**, until the next resize or
-  click. Also in 1.1.3. When a hidden panel was shown again the driver gave its view a new
-  drawing surface and forgot the surface's size; the next present then replaced the surface a
-  second time, after the frame had been drawn, and the frame was lost. Nothing drew again, so
-  the pixels underneath stayed: those of the Components panel, which Altium draws in software.
-  The size is now kept (patch 51). The model's software-panel variant went from 21 of 24 steps
-  to 24 of 24, and in Altium 26.12 ten sequences of resizes, tab switches and a document
-  switch on the Properties and Components panels were right, at once and 5 s later.
-- **A panel left black and white after it is pinned.** Unpinning the Properties panel and
-  pinning it again left the docked panel mostly black and white for two seconds or more,
-  until the pointer moved over it. Altium draws the panel and then moves it into place; the
-  driver gave a view a new, empty drawing surface whenever it moved, and Altium then only
-  redrew the part that changed. A view that only moves now keeps its surface, and a frame
-  that is lost to a change of size has the window repainted (patch 52). Reproduced in the
-  panel model (two new steps, failing before and passing now) and checked in Altium 26.12
-  with five unpin and pin cycles, two of them filmed. `WINE_MAC_GL_LOG=1` logs what the Mac
-  side of the driver does with each OpenGL view.
-- **Altium using 60 % of a processor core after a panel was rebuilt**, until another document
-  tab was opened; the log grew by about a hundred thousand lines of `wglSetPixelFormatWINE
-  failed` (13 MB). Wine's Direct3D kept a pointer to a swap chain after Altium's panel had
-  destroyed it. Once that memory was reused, every single draw moved the OpenGL context to
-  a spare hidden window and back. The pointer is now cleared when the swap chain goes, and
-  a context that had to fall back to the spare window stays there instead of trying again
-  for every draw (patch 53, in wined3d). A new test (`env/d3d9_lost_window_test.sh`, also in
-  the self-test) went from 170 to 196 µs per draw with one fallback per draw to 14 to 25 µs
-  with at most one. In Altium 26.12 two sessions of pin cycles, squeezes and tab switches
-  logged no fallback at all; the spin itself came and went by chance before, so it was not
-  seen both ways in Altium.
-- **Altium freezing for good, now and then.** A request to hide a view could arrive for a
-  drawing surface that another thread was still creating and that had no view yet. Code added
-  in 1.1.0 for the tab switches read a counter from that missing view, the Mac main thread
-  crashed, and the whole program stopped responding with its windows left on screen. A test
-  program froze at its start about once in ten runs; with patch 50, not once in 54.
-
-### Changed
-
-- The screen tests photograph and record the test window alone (`env/winid.swift`,
-  `env/winrec.swift`), so nothing else on the desktop is captured and a window in front of the
-  test window no longer spoils a run.
+- Side panels that stayed black until the window was resized (patch 48).
+- Properties showing black or the Components list after the panel was resized or a tab was
+  switched (patches 49, 51).
+- A panel left black and white after unpinning and pinning it (patch 52).
+- Altium freezing for good, now and then (patch 50).
+- Altium using 60 % of a processor core after a panel was rebuilt (patch 53).
 
 ## [1.1.3] - 2026-12-24
 

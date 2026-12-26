@@ -73,6 +73,7 @@ final class Model: ObservableObject {
     @Published var loaded = false
     @Published var foundInstaller: URL? = nil
     @Published var sheet: Sheet? = nil
+    @Published var updating = false          // an update of this app is being installed (Updates.swift)
 
     enum Sheet: String, Identifiable { case settings, activity, help, about; var id: String { rawValue } }
 
@@ -92,7 +93,7 @@ final class Model: ObservableObject {
         appVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
 
-    var idle: Bool { working == nil && chore == .none }
+    var idle: Bool { working == nil && chore == .none && !updating }
 
     var screen: Screen {
         if !loaded { return .loading }
