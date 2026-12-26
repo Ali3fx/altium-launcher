@@ -19,7 +19,8 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # screen area the window sits in.
 swiftc -O "$proj/env/winid.swift" -o "$tmp/winid" 2>/dev/null || true
 shot() {
-  local id; id=$("$tmp/winid" 1000 600 2>/dev/null) || id=
+  # 1000 points wide on a plain display, 500 on a Retina one in the environment's sharp mode
+  local id; id=$("$tmp/winid" 1000 600 2>/dev/null) || id=$("$tmp/winid" 500 300 2>/dev/null) || id=
   if [ -n "$id" ]; then screencapture -x -o -l"$id" -t png "$1" 2>/dev/null
   else screencapture -x -R 30,30,500,300 -t png "$1" 2>/dev/null; fi
 }
