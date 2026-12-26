@@ -1,0 +1,182 @@
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1814,6 +1814,17 @@
+ }
+ 
+ /***********************************************************************
++ *           window_waits_for_paint
++ *
++ * Whether the window, or a visible window inside it, still has something to paint.
++ */
++BOOL window_waits_for_paint( HWND hwnd )
++{
++    UINT flags = UPDATE_PAINT | UPDATE_ALLCHILDREN;
++    return get_update_flags( hwnd, NULL, &flags ) && (flags & UPDATE_PAINT);
++}
++
++/***********************************************************************
+  *           send_ncpaint
+  *
+  * Send a WM_NCPAINT message if needed, and return the resulting update region (in screen coords).
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2559,9 +2559,25 @@
+         return 0;
+ 
+     case WM_SETREDRAW:
+-        if (wparam) set_window_style_bits( hwnd, WS_VISIBLE, 0 );
++        /* Pausing cancels every paint that is due in the window and the windows inside
++         * it. A window that was shown and paused before it first painted then holds
++         * whatever was in its place before, with nothing left to make it paint: Altium
++         * Designer's side panels are built that way, shown over the document, paused,
++         * filled, resumed and then moved to their dock, and the move takes the pixels
++         * along (black from under the Direct3D view and pieces of its tool bar, until
++         * the main window was resized). So remember that something was due, and ask for
++         * the window to be painted when drawing resumes. A program that repaints after
++         * resuming, as most do, sees no difference. */
++        if (wparam)
++        {
++            set_window_style_bits( hwnd, WS_VISIBLE, 0 );
++            if (win_set_flags( hwnd, 0, WIN_PAINT_DROPPED ) & WIN_PAINT_DROPPED)
++                NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
++        }
+         else
+         {
++            if ((get_window_long( hwnd, GWL_STYLE ) & WS_VISIBLE) && window_waits_for_paint( hwnd ))
++                win_set_flags( hwnd, WIN_PAINT_DROPPED, 0 );
+             NtUserRedrawWindow( hwnd, NULL, 0, RDW_ALLCHILDREN | RDW_VALIDATE );
+             set_window_style_bits( hwnd, 0, WS_VISIBLE );
+         }
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -90,6 +90,7 @@
+ #define WIN_NEEDS_SHOW_OWNEDPOPUP 0x0020 /* WM_SHOWWINDOW:SC_SHOW must be sent in the next ShowOwnedPopup call */
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
++#define WIN_PAINT_DROPPED         0x0100 /* WM_SETREDRAW cancelled a paint that was still due */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -48,6 +48,7 @@
+                                    struct window_surface **window_surface );
+ extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
+ extern void erase_now( HWND hwnd, UINT rdw_flags );
++extern BOOL window_waits_for_paint( HWND hwnd );
+ extern void flush_window_surfaces( BOOL idle );
+ extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+ extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -43,6 +43,9 @@
+ static pthread_mutex_t win_data_mutex;
+ 
+ static int paused_count;   /* windows whose drawing the program paused, see paused_start() */
++static int redraw_off_count;
++static void redraw_off_remove(HWND hwnd);
++static void redraw_off_exclude(HDC hdc, HWND target, UINT dpi);
+ static void paused_end(HWND hwnd);
+ static void paused_forget_window(macdrv_window window);
+ static void hold_hidden_child(HWND hwnd);
+@@ -1308,6 +1311,10 @@
+     TRACE("hwnd %p: clearing %s in %p\n", hwnd, wine_dbgstr_rect(&rect), target);
+     if ((hdc = NtUserGetDCEx(target, 0, DCX_CACHE | DCX_CLIPSIBLINGS)))
+     {
++        /* A window whose drawing is paused counts as hidden meanwhile, so it is not
++         * clipped out, yet its pixels are its own and it is not asked to repaint: the
++         * black stayed in a side panel paused just then. */
++        if (redraw_off_count) redraw_off_exclude(hdc, target, dpi);
+         NtGdiPatBlt(hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, BLACKNESS);
+         NtUserReleaseDC(target, hdc);
+     }
+@@ -1881,6 +1888,7 @@
+     TRACE("%p\n", hwnd);
+ 
+     if (paused_count) paused_end(hwnd);
++    if (redraw_off_count) redraw_off_remove(hwnd);
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     if (hwnd == get_capture()) macdrv_SetCapture(0, 0);
+@@ -2082,6 +2090,54 @@
+     if (!window) return;
+     TRACE("hwnd %p resumed\n", hwnd);
+     macdrv_window_freeze_area(window, (unsigned long)(ULONG_PTR)hwnd, CGRectZero, FALSE);
++}
++
++/* Every child window whose drawing is paused, on screen or not, for
++ * clear_under_client_view(). As above, a style change under a hidden parent is
++ * ShowWindow's doing and not a pause. */
++#define MAX_REDRAW_OFF 64
++static HWND redraw_off[MAX_REDRAW_OFF];
++
++static void redraw_off_add(HWND hwnd)
++{
++    HWND parent = NtUserGetAncestor(hwnd, GA_PARENT);
++    int i;
++
++    if (!parent || !NtUserIsWindowVisible(parent)) return;
++    pthread_mutex_lock(&paused_mutex);
++    for (i = 0; i < redraw_off_count; i++) if (redraw_off[i] == hwnd) break;
++    if (i == redraw_off_count && redraw_off_count < MAX_REDRAW_OFF) redraw_off[redraw_off_count++] = hwnd;
++    pthread_mutex_unlock(&paused_mutex);
++}
++
++static void redraw_off_remove(HWND hwnd)
++{
++    int i;
++
++    pthread_mutex_lock(&paused_mutex);
++    for (i = redraw_off_count - 1; i >= 0; i--)
++        if (redraw_off[i] == hwnd) redraw_off[i] = redraw_off[--redraw_off_count];
++    pthread_mutex_unlock(&paused_mutex);
++}
++
++/* take the paused windows out of what hdc, a client DC of target, draws into */
++static void redraw_off_exclude(HDC hdc, HWND target, UINT dpi)
++{
++    HWND list[MAX_REDRAW_OFF];
++    int i, count;
++    RECT rect;
++
++    pthread_mutex_lock(&paused_mutex);
++    count = redraw_off_count;
++    memcpy(list, redraw_off, count * sizeof(*list));
++    pthread_mutex_unlock(&paused_mutex);
++
++    for (i = 0; i < count; i++)
++    {
++        if (list[i] == target || !NtUserGetWindowRect(list[i], &rect, dpi)) continue;
++        NtUserMapWindowPoints(0, target, (POINT *)&rect, 2, dpi);
++        NtGdiExcludeClipRect(hdc, rect.left, rect.top, rect.right, rect.bottom);
++    }
+ }
+ 
+ /* the Mac window is going away */
+@@ -2213,10 +2269,15 @@
+     if (hwnd == NtUserGetDesktopWindow()) return;
+ 
+     if (offset == GWL_STYLE && ((style->styleNew ^ style->styleOld) & WS_VISIBLE) &&
+-        (style->styleNew & WS_CHILD) && keep_paused_enabled())
++        (style->styleNew & WS_CHILD))
+     {
+-        if (style->styleNew & WS_VISIBLE) paused_end(hwnd);
+-        else paused_start(hwnd);
++        if (style->styleNew & WS_VISIBLE) redraw_off_remove(hwnd);
++        else redraw_off_add(hwnd);
++        if (keep_paused_enabled())
++        {
++            if (style->styleNew & WS_VISIBLE) paused_end(hwnd);
++            else paused_start(hwnd);
++        }
+     }
+ 
+     if (!(data = get_win_data(hwnd))) return;
+@@ -2483,6 +2544,7 @@
+     struct window_rects old_rects;
+ 
+     if (paused_count && (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) paused_end(hwnd);
++    if (redraw_off_count && (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) redraw_off_remove(hwnd);
+     if ((swp_flags & SWP_HIDEWINDOW) && (new_style & WS_CHILD)) hold_hidden_child(hwnd);
+     if (!(data = get_win_data(hwnd))) return;
+ 

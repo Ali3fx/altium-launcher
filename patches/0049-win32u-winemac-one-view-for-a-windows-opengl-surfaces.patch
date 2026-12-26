@@ -1,0 +1,499 @@
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2570,6 +2570,7 @@
+          * resuming, as most do, sees no difference. */
+         if (wparam)
+         {
++            win_set_flags( hwnd, 0, WIN_REDRAW_OFF );
+             set_window_style_bits( hwnd, WS_VISIBLE, 0 );
+             if (win_set_flags( hwnd, 0, WIN_PAINT_DROPPED ) & WIN_PAINT_DROPPED)
+                 NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+@@ -2579,7 +2580,9 @@
+             if ((get_window_long( hwnd, GWL_STYLE ) & WS_VISIBLE) && window_waits_for_paint( hwnd ))
+                 win_set_flags( hwnd, WIN_PAINT_DROPPED, 0 );
+             NtUserRedrawWindow( hwnd, NULL, 0, RDW_ALLCHILDREN | RDW_VALIDATE );
+-            set_window_style_bits( hwnd, 0, WS_VISIBLE );
++            /* remembered for hide_paused_window() */
++            if (set_window_style_bits( hwnd, 0, WS_VISIBLE ) & WS_VISIBLE)
++                win_set_flags( hwnd, WIN_REDRAW_OFF, 0 );
+         }
+         return 0;
+ 
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -91,6 +91,7 @@
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
+ #define WIN_PAINT_DROPPED         0x0100 /* WM_SETREDRAW cancelled a paint that was still due */
++#define WIN_REDRAW_OFF            0x0200 /* WS_VISIBLE is clear because of WM_SETREDRAW */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -318,6 +318,23 @@
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/* A window whose drawing is paused (WM_SETREDRAW) has no WS_VISIBLE bit, so hiding it
++ * changes nothing and nobody is told. Windows can leave it at that: the picture of a paused
++ * window is only pixels, and whatever is shown in its place paints over them. A driver
++ * that keeps the picture in a view of its own (OpenGL, Direct3D) has to take the view away,
++ * or it stays on top of the window shown instead: Altium Designer pauses the page of a
++ * dock tab and then hides it, and the next tab's panel showed the previous one's picture. */
++static void hide_paused_window( HWND hwnd )
++{
++    STYLESTRUCT style;
++
++    if (!(win_set_flags( hwnd, 0, WIN_REDRAW_OFF ) & WIN_REDRAW_OFF)) return;
++    style.styleOld = style.styleNew = get_window_long( hwnd, GWL_STYLE );
++    if (style.styleNew & WS_VISIBLE) return;
++    user_driver->pSetWindowStyle( hwnd, WINE_GWL_HIDE_PAUSED, &style );
++    update_client_surfaces( NtUserGetAncestor( hwnd, GA_ROOT ) );
++}
++
+ void *client_surface_create( UINT size, const struct client_surface_funcs *funcs, HWND hwnd )
+ {
+     struct client_surface *surface;
+@@ -3881,7 +3898,7 @@
+ {
+     HWND parent;
+     WND *win = get_win_ptr( winpos->hwnd );
+-    BOOL ret = TRUE;
++    BOOL ret = TRUE, hide_paused = FALSE;
+ 
+     if (!win || win == WND_OTHER_PROCESS)
+     {
+@@ -3904,9 +3921,14 @@
+     parent = NtUserGetAncestor( winpos->hwnd, GA_PARENT );
+     if (!is_window_visible( parent )) winpos->flags |= SWP_NOREDRAW;
+ 
+-    if (win->dwStyle & WS_VISIBLE) winpos->flags &= ~SWP_SHOWWINDOW;
++    if (win->dwStyle & WS_VISIBLE)
++    {
++        winpos->flags &= ~SWP_SHOWWINDOW;
++        win->flags &= ~WIN_REDRAW_OFF;
++    }
+     else
+     {
++        if ((winpos->flags & SWP_HIDEWINDOW) && (win->flags & WIN_REDRAW_OFF)) hide_paused = TRUE;
+         winpos->flags &= ~SWP_HIDEWINDOW;
+         if (!(winpos->flags & SWP_SHOWWINDOW)) winpos->flags |= SWP_NOREDRAW;
+     }
+@@ -3962,6 +3984,7 @@
+     }
+  done:
+     release_win_ptr( win );
++    if (hide_paused) hide_paused_window( winpos->hwnd );
+     return ret;
+ }
+ 
+@@ -5060,7 +5083,11 @@
+     switch(cmd)
+     {
+     case SW_HIDE:
+-        if (!was_visible) goto done;
++        if (!was_visible)
++        {
++            hide_paused_window( hwnd );
++            goto done;
++        }
+         show_flag = FALSE;
+         swp |= SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE;
+         if (style & WS_CHILD) swp |= SWP_NOACTIVATE | SWP_NOZORDER;
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -208,6 +208,7 @@
+     macdrv_metal_view     metal_view;
+     unsigned int          replaces_view : 1;  /* takes over from the window's current view on its first present */
+     unsigned int          shown : 1;          /* the view was on screen at the last update */
++    unsigned int          shares_view : 1;    /* the view belongs to all OpenGL surfaces of the window */
+ };
+ 
+ static inline struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client)
+@@ -219,6 +220,7 @@
+ extern void macdrv_lingering_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
+                                    const BITMAPINFO *info, const void *bits);
+ extern struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd);
++extern struct macdrv_client_surface *macdrv_client_surface_create_shared(HWND hwnd);
+ extern BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -1477,7 +1477,7 @@
+     data->pixel_format = format;
+     release_win_data(data);
+ 
+-    if (!(client = macdrv_client_surface_create(hwnd))) return FALSE;
++    if (!(client = macdrv_client_surface_create_shared(hwnd))) return FALSE;
+     gl = opengl_drawable_create(sizeof(*gl), &macdrv_surface_funcs, format, &client->client);
+     client_surface_release(&client->client);
+     if (!gl) return FALSE;
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -46,6 +46,7 @@
+ static int redraw_off_count;
+ static void redraw_off_remove(HWND hwnd);
+ static void redraw_off_exclude(HDC hdc, HWND target, UINT dpi);
++static BOOL window_shown_or_paused(HWND hwnd);
+ static void paused_end(HWND hwnd);
+ static void paused_forget_window(macdrv_window window);
+ static void hold_hidden_child(HWND hwnd);
+@@ -1507,15 +1508,120 @@
+     {
+         TRACE("view %p: GDI drew over it\n", ended[i]);
+         macdrv_set_view_hidden(ended[i], TRUE);
++    }
++}
++
++/***********************************************************************
++ *              Shared OpenGL views
++ *
++ * A window gets an OpenGL surface for every device context that is given a pixel format,
++ * and wined3d takes a new device context for every swap chain: a program that makes a new
++ * swap chain whenever its window is resized (WPF) piles up surfaces for one window. With a
++ * Mac view each, the newest view was put in front when it was made, empty, and what Wine
++ * had last painted underneath showed through it until the program drew all of the window
++ * again. WPF draws only what changed: Altium Designer's side panels stayed black, or
++ * showed the panel of another tab, after their width was changed, in part even after the
++ * next change of their content. So the OpenGL surfaces of a window draw to one view, as
++ * they do to one window on Windows. The view lives as long as one of them does.
++ */
++#define MAX_SHARED_VIEWS 256
++static struct { HWND hwnd; macdrv_view view; int refs; BOOL shown; } shared_views[MAX_SHARED_VIEWS];
++static int shared_view_count;
++static pthread_mutex_t shared_view_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++/* the view the window's OpenGL surfaces share, with one more user; NULL if there is none */
++static macdrv_view shared_view_join(HWND hwnd)
++{
++    macdrv_view view = NULL;
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count; i++)
++    {
++        if (shared_views[i].hwnd != hwnd) continue;
++        shared_views[i].refs++;
++        view = shared_views[i].view;
++        break;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return view;
++}
++
++static BOOL shared_view_add(HWND hwnd, macdrv_view view)
++{
++    BOOL ret = FALSE;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if (shared_view_count < MAX_SHARED_VIEWS)
++    {
++        shared_views[shared_view_count].hwnd = hwnd;
++        shared_views[shared_view_count].view = view;
++        shared_views[shared_view_count].refs = 1;
++        shared_views[shared_view_count].shown = FALSE;
++        shared_view_count++;
++        ret = TRUE;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return ret;
++}
++
++/* one user less; returns whether that was the last one */
++static BOOL shared_view_leave(macdrv_view view)
++{
++    BOOL last = TRUE;
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count; i++)
++    {
++        if (shared_views[i].view != view) continue;
++        if (--shared_views[i].refs > 0) last = FALSE;
++        else shared_views[i] = shared_views[--shared_view_count];
++        break;
+     }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return last;
+ }
+ 
++/* whether the surface's view was on screen at the last update: one answer per view */
++static BOOL surface_view_shown(struct macdrv_client_surface *surface)
++{
++    BOOL shown = surface->shown;
++    int i;
++
++    if (!surface->shares_view) return shown;
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count; i++)
++        if (shared_views[i].view == surface->cocoa_view) { shown = shared_views[i].shown; break; }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return shown;
++}
++
++static void set_surface_view_shown(struct macdrv_client_surface *surface, BOOL shown)
++{
++    int i;
++
++    surface->shown = shown;
++    if (!surface->shares_view) return;
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count; i++)
++        if (shared_views[i].view == surface->cocoa_view) { shared_views[i].shown = shown; break; }
++    pthread_mutex_unlock(&shared_view_mutex);
++}
++
+ static void macdrv_client_surface_detach(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    if (surface->cocoa_view && surface->shares_view && !shared_view_leave(surface->cocoa_view))
++    {
++        TRACE("view %p stays for the window's other OpenGL surfaces\n", surface->cocoa_view);
++        surface->shown = 0;
++        return;
++    }
++
+     if (surface->cocoa_view)
+     {
+         struct macdrv_win_data *data;
+@@ -1532,7 +1638,7 @@
+             release_win_data(data);
+         }
+ 
+-        if (was_current && surface->shown)
++        if (was_current && surface_view_shown(surface))
+         {
+             /* the swap chain went with its window still shown (a document closed, or one
+              * that re-creates its swap chain): keep its last frame like a hidden one */
+@@ -1627,7 +1733,7 @@
+     HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
+     struct macdrv_win_data *data;
+     macdrv_window window;
+-    BOOL current = FALSE;
++    BOOL current = FALSE, visible = FALSE;
+     RECT rect;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+@@ -1655,14 +1761,18 @@
+ 
+     if (current)
+     {
+-        BOOL visible = NtUserIsWindowVisible(hwnd);
++        /* A window whose drawing is paused (WM_SETREDRAW) is not hidden: Windows leaves its
++         * picture on screen, and so must its view stay. Hiding it and showing it again when
++         * drawing resumed lost what the program drew meanwhile, and a program that had
++         * finished drawing by then (WPF) left the view empty. */
++        visible = window_shown_or_paused(hwnd);
+         TRACE("hwnd %p view %p %s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden");
+         if (visible)
+         {
+             linger_cancel(surface->cocoa_view);
+             macdrv_set_view_hidden(surface->cocoa_view, FALSE);
+         }
+-        else if (surface->shown)
++        else if (surface_view_shown(surface))
+         {
+             /* gone just now: paint black underneath, but keep its last frame on screen */
+             clear_under_client_view(hwnd);
+@@ -1671,7 +1781,7 @@
+         }
+         else if (!is_lingering(surface->cocoa_view))
+             macdrv_set_view_hidden(surface->cocoa_view, TRUE);
+-        surface->shown = visible;
++        set_surface_view_shown(surface, visible);
+     }
+ 
+     /* a lingering view keeps its place and its last clipping (a hidden window's is empty) */
+@@ -1679,11 +1789,17 @@
+ 
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(rect));
+-    macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
++    /* This also brings the view in front of the window's other views. A paused window's
++     * view stays where it is: what is shown over a paused window paints over it. */
++    if (!(visible && !NtUserIsWindowVisible(hwnd)))
++        macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+     release_win_data(data);
+ 
+-    /* Only child windows can be overlapped by siblings inside the same Mac window. */
+-    if (toplevel != hwnd) update_client_view_region(hwnd, surface->cocoa_view, &rect);
++    /* Only child windows can be overlapped by siblings inside the same Mac window. While
++     * drawing is paused the window has no visible region to go by: the view keeps the
++     * clipping it had, and gets its new one when drawing resumes. */
++    if (toplevel != hwnd && !(visible && !NtUserIsWindowVisible(hwnd)))
++        update_client_view_region(hwnd, surface->cocoa_view, &rect);
+ }
+ 
+ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc)
+@@ -1718,7 +1834,7 @@
+         if (data->client_view && surface->replaces_view) macdrv_set_view_hidden_later(data->client_view, 150);
+         else if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
+         surface->replaces_view = 0;
+-        surface->shown = NtUserIsWindowVisible(surface->client.hwnd);
++        set_surface_view_shown(surface, window_shown_or_paused(surface->client.hwnd));
+         macdrv_set_view_hidden(surface->cocoa_view, !surface->shown);
+         data->client_view = surface->cocoa_view;
+     }
+@@ -1733,7 +1849,7 @@
+     .present = macdrv_client_surface_present,
+ };
+ 
+-static struct macdrv_client_surface *client_surface_create_internal(HWND hwnd, BOOL defer)
++static struct macdrv_client_surface *client_surface_create_internal(HWND hwnd, BOOL defer, BOOL share)
+ {
+     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
+     struct macdrv_client_surface *surface;
+@@ -1742,9 +1858,18 @@
+     NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI));
+     NtUserMapWindowPoints(hwnd, toplevel, (POINT *)&rect, 2, NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI));
+ 
+-    surface = client_surface_create(sizeof(*surface), &macdrv_client_surface_funcs, hwnd);
++    if (!(surface = client_surface_create(sizeof(*surface), &macdrv_client_surface_funcs, hwnd))) return NULL;
++    if (share && (surface->cocoa_view = shared_view_join(hwnd)))
++    {
++        /* draws to the view its window already has: nothing changes on screen */
++        TRACE("hwnd %p: another surface for view %p\n", hwnd, surface->cocoa_view);
++        surface->shares_view = 1;
++        surface->shown = surface_view_shown(surface);
++        return surface;
++    }
+     surface->cocoa_view = macdrv_create_view(cgrect_from_rect(rect));
+     macdrv_set_view_hidden(surface->cocoa_view, TRUE);
++    if (share) surface->shares_view = shared_view_add(hwnd, surface->cocoa_view);
+ 
+     if (surface)
+     {
+@@ -1775,9 +1900,15 @@
+ 
+ struct macdrv_client_surface *macdrv_client_surface_create(HWND hwnd)
+ {
+-    return client_surface_create_internal(hwnd, FALSE);
++    return client_surface_create_internal(hwnd, FALSE, FALSE);
+ }
+ 
++/* For OpenGL: the window's OpenGL surfaces draw to one view, see "Shared OpenGL views". */
++struct macdrv_client_surface *macdrv_client_surface_create_shared(HWND hwnd)
++{
++    return client_surface_create_internal(hwnd, FALSE, TRUE);
++}
++
+ /* Whether the surface's view is the one its window shows. */
+ BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface)
+ {
+@@ -1795,7 +1926,7 @@
+ /* For Direct3D-on-Metal swap chains, which report every present. */
+ struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd)
+ {
+-    return client_surface_create_internal(hwnd, TRUE);
++    return client_surface_create_internal(hwnd, TRUE, FALSE);
+ }
+ 
+ /**********************************************************************
+@@ -2097,16 +2228,22 @@
+  * ShowWindow's doing and not a pause. */
+ #define MAX_REDRAW_OFF 64
+ static HWND redraw_off[MAX_REDRAW_OFF];
++static DWORD redraw_off_since[MAX_REDRAW_OFF];   /* tick count when the pause began */
++#define PAUSED_VIEW_MS 6000   /* how long a paused window's OpenGL view stays, see window_shown_or_paused() */
+ 
+ static void redraw_off_add(HWND hwnd)
+ {
+     HWND parent = NtUserGetAncestor(hwnd, GA_PARENT);
+     int i;
+ 
+-    if (!parent || !NtUserIsWindowVisible(parent)) return;
++    if (!parent || !window_shown_or_paused(parent)) return;
+     pthread_mutex_lock(&paused_mutex);
+     for (i = 0; i < redraw_off_count; i++) if (redraw_off[i] == hwnd) break;
+-    if (i == redraw_off_count && redraw_off_count < MAX_REDRAW_OFF) redraw_off[redraw_off_count++] = hwnd;
++    if (i == redraw_off_count && redraw_off_count < MAX_REDRAW_OFF)
++    {
++        redraw_off_since[redraw_off_count] = NtGetTickCount();
++        redraw_off[redraw_off_count++] = hwnd;
++    }
+     pthread_mutex_unlock(&paused_mutex);
+ }
+ 
+@@ -2116,10 +2253,46 @@
+ 
+     pthread_mutex_lock(&paused_mutex);
+     for (i = redraw_off_count - 1; i >= 0; i--)
+-        if (redraw_off[i] == hwnd) redraw_off[i] = redraw_off[--redraw_off_count];
++        if (redraw_off[i] == hwnd)
++        {
++            redraw_off_since[i] = redraw_off_since[redraw_off_count - 1];
++            redraw_off[i] = redraw_off[--redraw_off_count];
++        }
+     pthread_mutex_unlock(&paused_mutex);
+ }
+ 
++/* Whether the window's picture is on screen: it and every window above it is visible, or
++ * has its drawing paused. A pause counts for PAUSED_VIEW_MS: a window that is hidden while
++ * it is paused (ShowWindow does nothing then, and tells nobody) would keep its view on
++ * screen for good otherwise. */
++static BOOL window_shown_or_paused(HWND hwnd)
++{
++    HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
++    int i, depth;
++
++    for (depth = 0; hwnd && depth < 64; depth++)
++    {
++        if (!(NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE))
++        {
++            BOOL paused = FALSE;
++
++            if (hwnd == toplevel) return FALSE;
++            pthread_mutex_lock(&paused_mutex);
++            for (i = 0; i < redraw_off_count; i++)
++            {
++                if (redraw_off[i] != hwnd) continue;
++                paused = NtGetTickCount() - redraw_off_since[i] < PAUSED_VIEW_MS;
++                break;
++            }
++            pthread_mutex_unlock(&paused_mutex);
++            if (!paused) return FALSE;
++        }
++        if (hwnd == toplevel) return TRUE;
++        hwnd = NtUserGetAncestor(hwnd, GA_PARENT);
++    }
++    return FALSE;
++}
++
+ /* take the paused windows out of what hdc, a client DC of target, draws into */
+ static void redraw_off_exclude(HDC hdc, HWND target, UINT dpi)
+ {
+@@ -2267,6 +2440,16 @@
+     TRACE("hwnd %p offset %d styleOld 0x%08x styleNew 0x%08x\n", hwnd, offset, style->styleOld, style->styleNew);
+ 
+     if (hwnd == NtUserGetDesktopWindow()) return;
++
++    if (offset == WINE_GWL_HIDE_PAUSED)
++    {
++        /* Paused, and now hidden for good: nothing changed in the window, but it is no
++         * longer one whose picture has to stay. win32u updates the client surfaces next,
++         * which hides the views. */
++        if (paused_count) paused_end(hwnd);
++        if (redraw_off_count) redraw_off_remove(hwnd);
++        return;
++    }
+ 
+     if (offset == GWL_STYLE && ((style->styleNew ^ style->styleOld) & WS_VISIBLE) &&
+         (style->styleNew & WS_CHILD))
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -418,6 +418,10 @@
+     void    (*pSetWindowRgn)(HWND,HRGN,BOOL);
+     void    (*pSetWindowIcons)(HWND,HICON,const ICONINFO*,HICON,const ICONINFO*);
+     void    (*pSetWindowStyle)(HWND,INT,STYLESTRUCT*);
++/* An offset for pSetWindowStyle that no program can pass: a window whose drawing is paused
++ * (WM_SETREDRAW) was asked to hide. Its WS_VISIBLE bit is clear already, so no style or
++ * position changes, but the pause is over for good and what the window showed has to go. */
++#define WINE_GWL_HIDE_PAUSED 0x57480001
+     void    (*pSetWindowText)(HWND,LPCWSTR);
+     UINT    (*pShowWindow)(HWND,INT,RECT*,UINT);
+     LRESULT (*pSysCommand)(HWND,WPARAM,LPARAM,const POINT*);

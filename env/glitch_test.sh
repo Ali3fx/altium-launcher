@@ -25,13 +25,20 @@ case "$mode" in
 esac
 P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"; mkdir -p "$P"; cp "$proj/probes/ui_churn_probe.exe" "$P/"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+# env/winrec.swift records the probe's window alone; without it (no Swift compiler, no such
+# window) the screen is recorded and cropped to where the window sits
+swiftc -O "$proj/env/winrec.swift" -o "$tmp/winrec" 2>/dev/null || true
 ( cd "$P" && "$E" run 'C:\probes\ui_churn_probe.exe' "$mode" > "$tmp/log" 2>&1 & )
 for i in $(seq 1 80); do grep -q ready "$tmp/log" 2>/dev/null && break; sleep 0.25; done
 W="${size%:*}"; H="${size#*:}"
-# avfoundation screen 0; -fps_mode passthrough and -fs keep the raw output bounded
-timeout $(( ${secs%.*} + 5 )) ffmpeg -hide_banner -loglevel error -f avfoundation -pixel_format bgr0 -capture_cursor 0 -framerate 60 \
+if [ "$mode" != startup ] && [ -x "$tmp/winrec" ] && "$tmp/winrec" "$secs" "$W" "$H" "$tmp/rgb"; then :
+else
+  rm -f "$tmp/rgb"
+  # avfoundation screen 0; -fps_mode passthrough and -fs keep the raw output bounded
+  timeout $(( ${secs%.*} + 5 )) ffmpeg -hide_banner -loglevel error -f avfoundation -pixel_format bgr0 -capture_cursor 0 -framerate 60 \
   -i "$(ffmpeg -hide_banner -f avfoundation -list_devices true -i '' 2>&1 | sed -n 's/.*\[\([0-9]*\)\] Capture screen 0.*/\1/p'):none" \
   -t "$secs" -fs 300M -fps_mode passthrough -vf "crop=$crop,scale=$size" -f rawvideo -pix_fmt rgb24 "$tmp/rgb" 2>&1 | grep -v NSKVO
+fi
 /usr/bin/python3 -I - "$tmp/rgb" "$W" "$H" $zones <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read(); W, H = int(sys.argv[2]), int(sys.argv[3]); n = len(data) // (W * H * 3)

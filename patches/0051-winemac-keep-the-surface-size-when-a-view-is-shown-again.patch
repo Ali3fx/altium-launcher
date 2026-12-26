@@ -1,0 +1,36 @@
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -171,6 +171,22 @@
+     {
+         [self setView:[[self class] dummyView]];
+         [self clearDrawable];
++    }
++
++    /* Gives the context's view a new surface, which a view needs after it was hidden.
++       -clearDrawable forgets the size of the surface, so it is set again here. Left unset,
++       the next -wine_updateBackingSize: sees a change and replaces the surface once more.
++       That can come in the middle of a present, after the frame was drawn, and the frame is
++       then lost: the view shows nothing, or what was in memory, until the program draws
++       again. */
++    - (void) reattachView
++    {
++        NSView* view = [[[self view] retain] autorelease];
++        CGSize size = CGSizeMake(backing_size[0], backing_size[1]);
++
++        [self clearDrawableLeavingSurfaceOnScreen];
++        [self wine_updateBackingSize:&size];
++        [self setView:view];
+     }
+ 
+     - (void) removeFromViews:(BOOL)removeViews
+@@ -339,9 +355,7 @@
+         {
+             if (reattach)
+             {
+-                NSView* view = [[context.view retain] autorelease];
+-                [context clearDrawableLeavingSurfaceOnScreen];
+-                context.view = view;
++                [context reattachView];
+                 /* The view was hidden: what was drawn to it then, and the frame being
+                  * presented now, do not show. */
+                 context.lostFrames = TRUE;

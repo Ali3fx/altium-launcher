@@ -1,0 +1,56 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -4942,14 +4942,18 @@
+ /***********************************************************************
+  *              macdrv_set_view_hidden
+  */
++/* A message to nil does nothing, but reading an instance variable of nil crashes, and a
++ * crash on this thread is not one the program survives: the thread is not a Windows
++ * thread, Wine's handler faults in turn, and the program stays frozen for good. There
++ * can be no view: see macdrv_client_surface_update(). */
+ static NSUInteger next_hide_generation(WineContentView* view)
+ {
+-    return ++view->hideGeneration;
++    return view ? ++view->hideGeneration : 0;
+ }
+ 
+ static NSUInteger current_hide_generation(WineContentView* view)
+ {
+-    return view->hideGeneration;
++    return view ? view->hideGeneration : 0;
+ }
+ 
+ /* Hide a view after ms milliseconds unless it is hidden or shown again before then. */
+@@ -4957,6 +4961,7 @@
+ {
+     WineContentView* view = (WineContentView*)v;
+ 
++    if (!view) return;
+     [view retain];
+     OnMainThreadAsync(^{
+         NSUInteger gen = next_hide_generation(view);
+@@ -4977,6 +4982,7 @@
+ {
+     WineContentView* view = (WineContentView*)v;
+ 
++    if (!view) return;
+     OnMainThreadAsync(^{
+         next_hide_generation(view);
+         [view setHidden:hidden];
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1737,6 +1737,14 @@
+     RECT rect;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
++
++    /* win32u lists a surface from the moment it is allocated, and updates every surface of
++     * a top-level window when anything in the window moves. A surface that another thread
++     * is still creating has no view yet (making one waits for the Mac main thread), and
++     * in a window without a client view it then passed for the current one: the hide
++     * request for no view crashed the main thread, and the program froze. Seen as a test
++     * program that never got past its start, about one run in ten. */
++    if (!surface->cocoa_view) return;
+ 
+     /* The view has to disappear with its window. Nothing hid it when the window, or an
+      * ancestor such as a tab page, was hidden, so a Direct3D view stayed drawn over

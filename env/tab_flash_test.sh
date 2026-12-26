@@ -15,12 +15,19 @@ E="${E:-$B/app/Altium Launcher.app/Contents/Resources/support/engine.sh}"
 PROBE="${PROBE:-tab_flash_probe}"
 P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"; mkdir -p "$P"; cp "$proj/probes/$PROBE.exe" "$P/"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+# env/winrec.swift records the probe's window alone; without it (no Swift compiler, no such
+# window) the screen is recorded and cropped to where the window sits
+swiftc -O "$proj/env/winrec.swift" -o "$tmp/winrec" 2>/dev/null || true
 ( cd "$P" && "$E" run "C:\\probes\\$PROBE.exe" ${1:-} ${2:-} > "$tmp/log" 2>&1 & )
 for i in $(seq 1 60); do grep -q ready "$tmp/log" 2>/dev/null && break; sleep 0.25; done
-# avfoundation screen 0; -fps_mode passthrough and -fs keep the raw output bounded
-timeout 16 ffmpeg -hide_banner -loglevel error -f avfoundation -pixel_format bgr0 -capture_cursor 0 -framerate 60 \
+if [ -x "$tmp/winrec" ] && "$tmp/winrec" 12.5 100 64 "$tmp/rgb"; then :
+else
+  rm -f "$tmp/rgb"
+  # avfoundation screen 0; -fps_mode passthrough and -fs keep the raw output bounded
+  timeout 16 ffmpeg -hide_banner -loglevel error -f avfoundation -pixel_format bgr0 -capture_cursor 0 -framerate 60 \
   -i "$(ffmpeg -hide_banner -f avfoundation -list_devices true -i '' 2>&1 | sed -n 's/.*\[\([0-9]*\)\] Capture screen 0.*/\1/p'):none" \
   -t 12.5 -fs 200M -fps_mode passthrough -vf "crop=1000:640:200:240,scale=100:64" -f rawvideo -pix_fmt rgb24 "$tmp/rgb" 2>&1 | grep -v NSKVO
+fi
 /usr/bin/python3 -I - "$tmp/rgb" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read(); W, H = 100, 64; n = len(data) // (W * H * 3)

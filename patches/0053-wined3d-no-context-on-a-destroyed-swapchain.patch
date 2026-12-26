@@ -1,0 +1,96 @@
+--- a/dlls/wined3d/context_gl.c
++++ b/dlls/wined3d/context_gl.c
+@@ -1239,6 +1239,11 @@
+                 context_gl->gl_ctx, context_gl->dc, GetLastError());
+         context_gl->valid = 0;
+         WARN("Trying fallback to the backup window.\n");
++
++        /* Remember which DC failed, so that wined3d_context_gl_update_window()
++         * doesn't go back to it on every activation. */
++        if (!context_gl->dc_is_private)
++            context_gl->lost_dc = context_gl->dc;
+ 
+         if (context_gl->c.destroyed)
+         {
+@@ -1297,6 +1302,15 @@
+ 
+     if (context_gl->window == context_gl->c.swapchain->win_handle &&
+         context_gl->dc == context_gl->c.swapchain->dc)
++        return;
++
++    /* The context is on the backup DC because this swapchain's DC can't be
++     * used, typically because its window was destroyed. That doesn't change
++     * until the swapchain gets another window or DC. Trying again on each
++     * activation would fail each time, and cost a pixel format change and a
++     * wglMakeCurrent() on the backup window for every draw. */
++    if (context_gl->dc_is_private && context_gl->window == context_gl->c.swapchain->win_handle
++            && context_gl->lost_dc == context_gl->c.swapchain->dc)
+         return;
+ 
+     TRACE("Updating context %p window from %p to %p.\n",
+@@ -1929,6 +1943,7 @@
+         WARN("Failed to set pixel format %d on device context %p, trying backup DC.\n",
+                 context_gl->pixel_format, context_gl->dc);
+ 
++        context_gl->lost_dc = context_gl->dc;
+         if (!(context_gl->dc = wined3d_device_gl_get_backup_dc(wined3d_device_gl(device))))
+         {
+             ERR("Failed to retrieve the backup device context.\n");
+@@ -2006,6 +2021,7 @@
+ 
+     if (!context_gl->dc)
+     {
++        context_gl->lost_dc = swapchain_gl->s.dc;
+         if (!(context_gl->dc = wined3d_device_gl_get_backup_dc(wined3d_device_gl(device))))
+         {
+             ERR("Failed to retrieve a device context.\n");
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -101,8 +101,37 @@
+     }
+ }
+ 
++static void wined3d_swapchain_gl_destroy_object(void *object)
++{
++    struct wined3d_swapchain_gl *swapchain_gl = object;
++    struct wined3d_device *device = swapchain_gl->s.device;
++    unsigned int i;
++
++    /* A context keeps a pointer to the swapchain it last drew to, and
++     * wined3d_context_gl_update_window() reads the window and the DC from it
++     * on every activation. Once this swapchain is freed that reads whatever
++     * the memory holds by then: the context is moved to a window that doesn't
++     * exist, fails there, falls back to the backup window, and does all of
++     * that again for the next draw, until something draws to another
++     * swapchain. An application that keeps drawing to textures after closing
++     * a window (WPF does) pays that for every draw. */
++    for (i = 0; i < device->context_count; ++i)
++    {
++        if (device->contexts[i]->swapchain == &swapchain_gl->s)
++        {
++            TRACE("Context %p no longer belongs to swapchain %p.\n", device->contexts[i], swapchain_gl);
++            device->contexts[i]->swapchain = NULL;
++        }
++    }
++}
++
+ void wined3d_swapchain_gl_cleanup(struct wined3d_swapchain_gl *swapchain_gl)
+ {
++    struct wined3d_cs *cs = swapchain_gl->s.device->cs;
++
++    wined3d_cs_destroy_object(cs, wined3d_swapchain_gl_destroy_object, swapchain_gl);
++    wined3d_cs_finish(cs, WINED3D_CS_QUEUE_DEFAULT);
++
+     wined3d_swapchain_cleanup(&swapchain_gl->s);
+ }
+ 
+--- a/dlls/wined3d/wined3d_gl.h
++++ b/dlls/wined3d/wined3d_gl.h
+@@ -650,6 +650,7 @@
+     HDC restore_dc;
+     HGLRC gl_ctx;
+     HDC dc;
++    HDC lost_dc; /* The swapchain DC the backup DC stands in for. */
+     int pixel_format;
+     HWND window;
+     GLint aux_buffers;

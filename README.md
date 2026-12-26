@@ -140,6 +140,12 @@ runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 | ⌘Q, Quit in the menu and the Dock | patch 41 |
 | Switching document tabs without a black flash: the old picture stays until the new one is drawn | patch 43 |
 | Start-up without a white or half-drawn window; panels and tab switches without black | patches 44, 45 |
+| Side panels that stayed black until the window was resized | patch 48 |
+| A side panel showing black or another tab's panel after its width was changed | patch 49 |
+| Altium freezing for good, now and then, while a view was being created | patch 50 |
+| A side panel showing the panel of the tab before it, until the next resize or click | patch 51 |
+| A side panel left black and white after it is pinned | patch 52 |
+| Altium at 60 % of a processor core after a panel was rebuilt | patch 53 |
 | Command as Ctrl (optional), Command-Shift-Z as Redo | Settings › Use Mac shortcuts; patch 46 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
@@ -267,6 +273,13 @@ runner (Actions › Release build › Run workflow).
 | 44 | a window that is maximized while it is being shown is maximized in one step, below the menu bar; an area whose drawing is paused (`WM_SETREDRAW`) keeps its picture (`WINE_MAC_KEEP_PAUSED`, 0 = off) |
 | 45 | a large child window that is hidden keeps its picture until what replaces it has been drawn and is still (compared by pixels; `WINE_MAC_HOLD_MS`, default 1500, 0 = off; `WINE_MAC_HOLD_LOG=1` logs each hold); a large main window can start under a plain curtain with a spinner until it is drawn (`WINE_MAC_STARTUP_CURTAIN_MS`, set by the launcher) |
 | 46 | Redo in the Mac Edit menu: Command-Shift-Z sends Ctrl-Y |
+| 47 | Direct2D: glyph runs and bitmaps larger than a texture can be (crash when zooming far into a schematic) |
+| 48 | a window that was paused (`WM_SETREDRAW`) before it first painted is painted when drawing resumes; the black under a Direct3D view stays out of paused windows (side panels that stayed black) |
+| 49 | the OpenGL surfaces of a window share one Mac view; the view of a paused window stays on screen, and goes when the paused window is hidden (WPF panels black, or showing another tab, after a resize) |
+| 50 | a hide request for a surface that has no view yet no longer crashes the Mac main thread (the program froze for good) |
+| 51 | a view shown again keeps its surface size, so the next present does not replace the surface and lose the frame (a WPF panel showing the software-drawn panel of the tab before it) |
+| 52 | a view that moves without changing size keeps its OpenGL surface, and a frame lost to a change of size has the window repainted (a WPF panel left black and white after Altium docks it again); `WINE_MAC_GL_LOG=1` logs the Mac side of each OpenGL view |
+| 53 | wined3d: a context no longer points at a destroyed swap chain, and stays on the spare window once it had to fall back to it (every draw moved the OpenGL context to the spare window and back after WPF closed a panel's swap chain: Altium at 60 % of a core) |
 
 ## Support
 

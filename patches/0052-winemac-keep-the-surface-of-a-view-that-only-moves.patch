@@ -1,0 +1,242 @@
+--- a/dlls/winemac.drv/cocoa_opengl.h
++++ b/dlls/winemac.drv/cocoa_opengl.h
+@@ -19,14 +19,22 @@
+  */
+ 
+ #import <AppKit/AppKit.h>
++#include <stdio.h>
+ 
++/* WINE_MAC_GL_LOG: a line in the log for each step in the life of an OpenGL view and of
++ * the context that draws to it: shown, hidden, moved, given a new surface, a frame lost.
++ * The Wine side of the driver cannot see these (+macdrv reports what it asked for). */
++extern int macdrv_gl_log(void);
++#define GLLOG(...) do { if (macdrv_gl_log()) { fprintf(stderr, "gl: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+ 
++
+ @interface WineOpenGLContext : NSOpenGLContext
+ {
+     NSView* latentView;
+     BOOL needsUpdate;
+     BOOL needsReattach;
+     BOOL lostFrames;
++    BOOL surfaceReplaced;
+     void* hwnd;
+ 
+     GLint backing_size[2];
+@@ -35,6 +43,7 @@
+ @property BOOL needsUpdate;
+ @property BOOL needsReattach;
+ @property BOOL lostFrames;  /* a frame was presented while the context had no view to draw to */
++@property BOOL surfaceReplaced; /* the view got a new, empty surface for a new size */
+ @property void* hwnd;       /* the window it draws to */
+ 
+ @end
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -30,6 +30,13 @@
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
+ 
++int macdrv_gl_log(void)
++{
++    static int log = -1;
++    if (log < 0) log = getenv("WINE_MAC_GL_LOG") != NULL;
++    return log;
++}
++
+ @interface WineOpenGLContext ()
+ @property (retain, nonatomic) NSView* latentView;
+ @property (nullable, weak) NSView *view;    /* redeclare this to avoid NSOpenGLContext's deprecation warnings */
+@@ -42,7 +49,7 @@
+ 
+ @implementation WineOpenGLContext
+ @dynamic view;
+-@synthesize latentView, needsUpdate, needsReattach, lostFrames, hwnd;
++@synthesize latentView, needsUpdate, needsReattach, lostFrames, surfaceReplaced, hwnd;
+ 
+     - (void) dealloc
+     {
+@@ -80,6 +87,9 @@
+         if (macdrv_get_view_backing_size((macdrv_view)self.view, view_backing) &&
+             (view_backing[0] != backing_size[0] || view_backing[1] != backing_size[1]))
+         {
++            GLLOG("context %p: new surface for view %p, size %dx%d, was %dx%d", self, self.view,
++                  backing_size[0], backing_size[1], view_backing[0], view_backing[1]);
++            surfaceReplaced = TRUE;
+             view_backing[0] = backing_size[0];
+             view_backing[1] = backing_size[1];
+             macdrv_set_view_backing_size((macdrv_view)self.view, view_backing);
+@@ -184,6 +194,7 @@
+         NSView* view = [[[self view] retain] autorelease];
+         CGSize size = CGSizeMake(backing_size[0], backing_size[1]);
+ 
++        GLLOG("context %p: view %p was shown again, new surface", self, view);
+         [self clearDrawableLeavingSurfaceOnScreen];
+         [self wine_updateBackingSize:&size];
+         [self setView:view];
+@@ -225,6 +236,7 @@
+     if (![window isKindOfClass:[WineWindow class]]) return;
+ 
+     context.lostFrames = FALSE;
++    GLLOG("context %p: frames were lost, window %p is asked to repaint", context, context.hwnd);
+     event = macdrv_create_event(OPENGL_FRAMES_LOST, window);
+     event->opengl_frames_lost.hwnd = context.hwnd;
+     [[window queue] postEvent:event];
+@@ -286,6 +298,7 @@
+         }
+         else
+         {
++            GLLOG("context %p: from view %p to view %p", context, [context view] ? [context view] : [context latentView], view);
+             [context removeFromViews:NO];
+             macdrv_add_view_opengl_context(v, c);
+ 
+@@ -345,6 +358,7 @@
+         context.needsReattach = FALSE;
+         if (context.latentView)
+         {
++            GLLOG("context %p: view %p can be drawn to now", context, context.latentView);
+             [context setView:context.latentView];
+             context.latentView = nil;
+ 
+@@ -385,9 +399,41 @@
+     macdrv_update_opengl_context(c);
+     if (context.latentView)
+         context.lostFrames = TRUE;
++    GLLOG("context %p: frame for view %p%s", context, context.latentView ? context.latentView : context.view,
++          context.latentView ? ", lost: the view cannot be drawn to yet" : "");
+     [context flushBuffer];
++}
++}
++
++/***********************************************************************
++ *              macdrv_take_opengl_surface_replaced
++ *
++ * Whether the context's view got a new surface since this was last asked.
++ */
++bool macdrv_take_opengl_surface_replaced(macdrv_opengl_context c)
++{
++    WineOpenGLContext *context = (WineOpenGLContext*)c;
++    BOOL ret = context.surfaceReplaced;
++
++    context.surfaceReplaced = FALSE;
++    return ret;
+ }
++
++/***********************************************************************
++ *              macdrv_opengl_context_frames_lost
++ *
++ * The frame just presented did not reach the screen: have the window repainted.
++ */
++void macdrv_opengl_context_frames_lost(macdrv_opengl_context c)
++{
++@autoreleasepool
++{
++    WineOpenGLContext *context = (WineOpenGLContext*)c;
++
++    context.lostFrames = TRUE;
++    report_lost_frames(context);
+ }
++}
+ 
+ /***********************************************************************
+  *              macdrv_set_opengl_context_hwnd
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1178,6 +1178,7 @@
+         }
+         else
+         {
++            GLLOG("view %p: context %p waits, the view is not on screen", self, context);
+             [pendingGlContexts addObject:context];
+             [self setNeedsDisplay:YES];
+         }
+@@ -1337,12 +1338,14 @@
+     - (void) viewDidHide
+     {
+         [super viewDidHide];
++        if (_everHadGLContext) GLLOG("view %p hidden", self);
+         [self invalidateHasGLDescendant];
+     }
+ 
+     - (void) viewDidUnhide
+     {
+         [super viewDidUnhide];
++        if (_everHadGLContext) GLLOG("view %p shown", self);
+         [self updateGLContexts:YES];
+         [self attachPendingGLContexts];
+         [self invalidateHasGLDescendant];
+@@ -4816,7 +4819,18 @@
+             else
+                 [view setFrame:newFrame];
+             [view setNeedsDisplay:YES];
+-            [view wine_setBackingSize:(int[2]){ 0 }];
++            if (view.everHadGLContext)
++                GLLOG("view %p moved from %s to %s", view, [NSStringFromRect(oldFrame) UTF8String],
++                      [NSStringFromRect(newFrame) UTF8String]);
++            /* A new size needs a new OpenGL surface (see -resetSurfaceIfBackingSizeChanged),
++               a new place does not. The surface is replaced the next time the context is
++               updated, which can be in the middle of a present, after the frame was drawn:
++               that frame is lost, and a program that draws only what changes (WPF) leaves
++               the view empty, with the window's own pixels showing through, until it has a
++               reason to draw all of it. A panel that Altium Designer docks again is moved
++               after it was drawn at its new size. */
++            if (!NSEqualSizes(oldFrame.size, newFrame.size))
++                [view wine_setBackingSize:(int[2]){ 0 }];
+             [(WineWindow*)[view window] updateForGLSubviews];
+         }
+     });
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -607,6 +607,8 @@
+ extern void macdrv_make_context_current(macdrv_opengl_context c, macdrv_view v, CGRect r);
+ extern void macdrv_update_opengl_context(macdrv_opengl_context c);
+ extern void macdrv_flush_opengl_context(macdrv_opengl_context c);
++extern bool macdrv_take_opengl_surface_replaced(macdrv_opengl_context c);
++extern void macdrv_opengl_context_frames_lost(macdrv_opengl_context c);
+ extern void macdrv_set_opengl_context_hwnd(macdrv_opengl_context c, void *hwnd);
+ 
+ 
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -71,6 +71,7 @@
+     macdrv_view             read_view;
+     CGLPBufferObj           read_pbuffer;
+     int                     swap_interval;
++    BOOL                    replaced_in_flush; /* the view got a new surface while a frame may have been drawn */
+     struct client_surface  *draw_client;    /* the surface whose view it draws to, referenced */
+ };
+ 
+@@ -2022,7 +2023,18 @@
+ 
+     if (!context) return;
+     if (flags & GL_FLUSH_INTERVAL) set_swap_interval(context, base->interval);
+-    if (flags & GL_FLUSH_UPDATED) make_context_current(context, context->read_view == client->cocoa_view);
++    /* The window changed, and for a new size the view gets a new, empty surface. win32u
++     * tells us at the next flush, and that can be the one inside wglSwapBuffers(), after
++     * the program has drawn its frame: the frame goes with the old surface. Remember it
++     * for macdrv_surface_swap(). When the context is made current the same flag comes
++     * first and GL_FLUSH_PRESENT after it, before anything is drawn: nothing is lost. */
++    if (flags & GL_FLUSH_UPDATED)
++    {
++        macdrv_take_opengl_surface_replaced(context->context);
++        make_context_current(context, context->read_view == client->cocoa_view);
++        if (macdrv_take_opengl_surface_replaced(context->context)) context->replaced_in_flush = TRUE;
++    }
++    if (flags & GL_FLUSH_PRESENT) context->replaced_in_flush = FALSE;
+ }
+ 
+ 
+@@ -2882,6 +2894,13 @@
+           (context ? context->cglcontext : NULL));
+ 
+     macdrv_flush_opengl_context(context->context);
++
++    /* see macdrv_surface_flush(): the frame went to a surface that is gone */
++    if (context->replaced_in_flush)
++    {
++        context->replaced_in_flush = FALSE;
++        macdrv_opengl_context_frames_lost(context->context);
++    }
+ 
+     /* A window can have several OpenGL surfaces, one per device context that got a pixel
+      * format, each with its own Mac view, and only one view is shown: the newest one.

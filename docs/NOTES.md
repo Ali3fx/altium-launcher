@@ -1668,3 +1668,458 @@ Splitting long runs or keeping their geometry would be the next step if it shows
 
 New probes: `bench_drive.c` (input, window size, view rectangle), `bench_quiet.c` (timing inside
 Windows), `d2d_bigtext_probe.c` (text under a large zoom).
+
+## Panels that stay black (25 Dec, after 1.1.3; patch 48)
+
+**What the user saw.** The Properties panel black for good: in one picture only the strip above
+its tabs, in two the whole panel, black with a second copy of the PCB tool bar at the top (its
+left end, running off the panel's right edge) and a white strip along the bottom. Resizing the
+main window cured it, and so did widening a panel that had been squeezed small. Often.
+
+**Reading the picture.** The tool bar in the black area sat 558 px right of where a tool bar
+centred in the document area would be, in a window where the panel's left edge was 558 px right
+of the document area's. So these were the document area's pixels (what Wine holds under the
+Direct3D view: black, old tool bar and tab-strip pixels that nothing keeps current), moved with
+a window that went from the left edge of the container to its right-aligned dock. Not a kept
+picture of patches 43 to 45: those are released after 1.5 s or 6 s at most, and they show a
+place's own old pixels, not another place's.
+
+**Two ways to get it**, both reproduced with `probes/panel_stale_probe.c` (a container with a
+document page, a Direct3D view, a tool bar and a strip, and a panel whose child paints it
+green; `env/panel_stale_test.sh` adds what is on screen):
+
+1. *A paint cancelled by a pause.* `WM_SETREDRAW FALSE` validates the window and every window
+   inside it (`RDW_ALLCHILDREN | RDW_VALIDATE` in `default_window_proc`). A panel that is shown
+   on top of the document, paused, filled and resumed before its first `WM_PAINT`, and then
+   moved to its dock, has nothing left to paint; the move copies its pixels, which were never
+   its own (case `dock-after-pause`: 92 % black, 3 % tool bar, 4 % strip, for good). The same
+   loss leaves a single child unpainted (`pending-child`), which fits the picture with only
+   the header strip black.
+2. *The driver's own black.* `clear_under_client_view` (patch 28) paints black where a Direct3D
+   view went away, through a DC of the nearest visible window. A paused window is not
+   `WS_VISIBLE`, so it is not clipped out, and the repaint request that follows does not reach
+   it either (`paused-view-hidden`: 95 % black, for good, once the kept picture of patch 44 is
+   released).
+
+**Patch 48.** In win32u, pausing remembers (`WIN_PAINT_DROPPED`) that the window or a window
+inside it still had something to paint, and resuming then invalidates the window with its
+children. In winemac, the driver keeps a list of all paused child windows (up to 64; a style
+change under a hidden parent is ShowWindow's doing and does not count) and takes them out of
+the area it paints black.
+
+Whether Windows also cancels the children's paints on a pause is not checked (Wine has no test
+for it; a run of the probe on Windows would tell). If it does, the first fix is more forgiving
+than Windows, at the cost of one repaint after a resume in the rare case that something was
+due; a program that redraws after resuming, as most do, sees no difference.
+
+**Checked.** All 15 probe cases green on screen and in the window's pixels with the patch;
+with 1.1.3's modules the three cases above fail as described. Self-test 23 of 23 with its new
+check ("panels keep no stale picture after a pause"). `glitch_test.sh panel` and `doc`
+and `tab_flash_test.sh` show no black between pages, as before. **Not checked:** Altium itself.
+What Altium does when a panel goes bad was not traced, so these may not be the only ways.
+
+**A trap in the probe.** `CreateWindow` puts a new child window at the bottom of its siblings.
+The first version's panel therefore sat under the document page, was validated without ever
+painting, and every case passed. Delphi's VCL raises a new control; the probe now does too.
+
+## A resized panel shows black, or another panel (25 Dec, after 1.1.3; patch 49)
+
+**What the user saw**, with patch 48 installed: after the Properties panel was made wider or
+narrower it showed the Components panel (the other tab of the same dock), cut off at an older,
+narrower width, the rest blank. In the recording each resize gives Components, one correct
+frame of Properties, then Components again, for good; a click on the canvas brings Properties
+back, except for the header strip, where the Components filter bar stays.
+
+**Where the panels are.** Read-only listing of the windows in the user's Altium
+(`probes/panel_tree.c`): a `TXPExtPanel` holds one `TViewComponent` per tab, each with a
+WinForms host and a WPF `HwndWrapper` inside. The page in front is visible, the other hidden,
+below it in z-order and still at the width it had when it was last in front. Both are WPF, drawn
+with Direct3D 9, so wined3d and OpenGL: a Mac view on top of the window.
+
+**The cause.** wined3d takes a new device context for every swap chain; win32u makes an OpenGL
+drawable for every device context that gets a pixel format; winemac made a Mac view for every
+drawable and put it in front at once, empty. WPF makes a new swap chain each time its window
+is resized. So after a resize the panel's window had a new, empty view in front (four views
+for one window after two resizes), and what showed through it was whatever Wine last painted
+into the window underneath: black from `clear_under_client_view`, or, since patch 48 keeps a
+paused window out of that black, the picture a software-drawn page left there. WPF then draws
+only what changed, some of it to the old swap chain, and the driver moved the views about on
+each swap; whatever the outcome, the driver believed a view was shown while the screen showed
+the window's own pixels. A click that changes the panel's content redraws that part only,
+which is why the header stayed wrong.
+
+**The model.** `probes/wpf/wpfpanels.cs` (run by `env/wpf_panels_test.sh`): two WPF panels in
+ElementHosts as the two pages of a dock, green in front and red behind, 15 steps of switching,
+resizing and pausing. It needs hardware drawing on in the test environment
+(`HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration=0` and
+`OpenGLSurfaceMode=transparent` for the test program, as Altium's environment has); with it
+off, as it was in `probe2` until this work, every step passes and proves nothing. Results
+with 1.1.3 and with 1.1.3 + patch 48 alike:
+
+- `resize-twice` (two resizes, no drawing in between): 86 % black, the rest grey; with the
+  page behind drawn in software (`b-software`) 82 % red, the page behind at its old width,
+  which is the user's picture.
+- `resize-then-update` (resize, then change one element): 93 % black, or 93 % red.
+
+**Patch 49**, in winemac, and in win32u for the third part:
+
+1. *One view per window.* The OpenGL surfaces of a window share one Mac view
+   (`macdrv_client_surface_create_shared`, a small table of window, view and user count). A
+   new swap chain draws to the view that is already on screen, so nothing is put in front
+   empty. Vulkan and Direct3D-on-Metal surfaces keep their own views.
+2. *A paused window's view stays.* With one view, three steps that pause the dock around the
+   resize began to fail: `WM_SETREDRAW FALSE` clears `WS_VISIBLE`, the driver hid the view,
+   WPF drew its frames into the hidden view (lost), and the view came back empty on the
+   resume, with nothing left for WPF to draw. Windows leaves a paused window's picture on
+   screen. Now the view stays shown, with the clipping it had, while its window or a window
+   above it is paused (`window_shown_or_paused`), for at most 6 s.
+3. *A paused window that is hidden loses its view* (added after the first test in Altium,
+   below). This part is in win32u as well.
+
+A repaint request on every un-hide of an OpenGL view was tried first for the second problem
+and is not in the patch: it passed only now and then, and is not needed with the view kept.
+
+**Checked** (test build): all 15 steps of the model in three variants (default, page behind
+created first, page behind in software), the paused steps three more times; the 15 cases of
+`panel_stale_test.sh` on screen and in the window's pixels; `glitch_test.sh panel`,
+`panel-early` and `doc`, `tab_flash_test.sh` (also `300 recreate`, and with
+`panel_pause_probe`): no black between pages; `wpftest.exe auto 4` with `eh`, `hidden` and
+`panels`: same picture and frame rate as before; self-test 23 of 23. How Altium's Components
+page comes to be in the window's own pixels was not traced (the model gets there with
+software drawing; Altium may get there another way), and a pause longer than 6 s followed by
+a resume can still lose frames as before.
+
+**First test in Altium: the resize was fixed, a tab switch was broken.** With parts 1 and 2
+installed, Altium 26.12 was driven by messages posted to its dock splitter and tab strip
+(`probes/drag_splitter.c`, `probes/click_at.c`; its window photographed by window number).
+Resizing the Properties panel, the user's case, was right every time and stayed right. But
+with Components in front, the dock widened, and then a click on the Properties tab, the
+panel had the Properties title and window tree and still showed the Components picture, for
+good; the next resize cured it. This was taken for a page that is paused
+(`WM_SETREDRAW FALSE`) and then hidden, which the model has as `switch-paused-hide`. That
+was a real fault of parts 1 and 2 and part 3 mends it, but it was not what Altium did: see
+patch 51 below. Hiding a window without `WS_VISIBLE`
+does nothing (`ShowWindow` returns early, `SetWindowPos` drops `SWP_HIDEWINDOW`), so the
+driver heard of the pause and never of the hide, and part 2 kept the view of the page that
+was gone on top of the page shown in its place. On Windows that costs nothing: a paused
+window's picture is only pixels, and the next page paints over them. The released driver
+and patch 48 pass this step, so it was patch 49's own regression.
+
+Part 3: win32u remembers that `WS_VISIBLE` is clear because of a pause (`WIN_REDRAW_OFF`),
+and when such a window is asked to hide it tells the driver (`pSetWindowStyle` with the
+private offset `WINE_GWL_HIDE_PAUSED`, which no program can pass) and updates the window's
+client surfaces; the driver drops the pause and the view goes the way any hidden window's
+does. Nothing the program can see changes. The driver also no longer brings a paused
+window's view in front of the window's other views on every update: what is shown over a
+paused window covers it.
+
+**Checked again**, model: all 24 steps (the 15 above and 9 tab-switch steps) in the default
+variant and with the page behind created first; panels, flicker tests and self-test as
+above. In Altium, with both modules installed: the failing sequence; Properties narrowed,
+tab to Components and back; the panel squeezed to 350 px and expanded; Components squeezed
+and expanded, then the tab switched; three quick drags; a switch to the Home page and back.
+All right at once and unchanged 5 s later; nothing in Altium's log. (These passes were
+luck. With the next build of the same code, Components in front, the dock narrowed and a
+click on Properties failed three times of three.)
+
+**Still failing, as in 1.1.3:** with the page behind drawn in software (`b-software`),
+`switch-resized`, `switch-resized-hide-first` and `switch-style-hide` end with the software
+page's picture where the hardware page should be. The released modules and patch 48 fail
+the same three steps the same way. This was first put down as outside Altium's case, which
+was wrong: Altium's Components panel is drawn in software. Patch 51, below.
+
+**The tests no longer look at the screen.** While this was tested another program's window
+was in front of the test windows, and region screenshots showed that instead.
+`env/winid.swift` finds a Wine test window's window number for `screencapture -l`, and
+`env/winrec.swift` records one window at 60 frames a second with ScreenCaptureKit;
+`wpf_panels_test.sh`, `panel_stale_test.sh`, `glitch_test.sh` (not its `startup` mode) and
+`tab_flash_test.sh` use them and fall back to the screen without a Swift compiler. Nothing
+else on the desktop gets into a picture. The recorder does see a single black frame: with
+`WINE_MAC_LINGER_MS=0 WINE_MAC_KEEP_PAUSED=0`, `tab_flash_test.sh` reports `BLACK:16ms`.
+
+## A freeze at start-up, one run in ten (25 Dec; patch 50)
+
+Test programs sometimes never got past their start: about five of sixty runs while patch 49
+was written, with the released modules as well as with new ones, more often in runs right
+after a module file had changed and with `NSZombieEnabled=YES` (one in five). The process
+stayed, its windows stayed, nothing answered.
+
+`sample` showed the main (Cocoa) thread in Wine's `segv_handler` below `PerformRequest`, and
+two Wine threads waiting for the main thread. `lldb` on a stuck process
+(`settings set target.preload-symbols false`, or the attach takes ten minutes) gave the
+rest: the fault was in the block of `macdrv_set_view_hidden`, at `view->hideGeneration++`
+with `view` nil; then `segv_handler` ran on a thread that is no Windows thread, called
+`NtCurrentTeb()`, got NULL and faulted itself, for ever.
+
+Where the nil comes from: win32u puts a client surface on its list the moment it is
+allocated, and updates every surface of a top-level window whenever something in the window
+moves. winemac gives the surface its view afterwards, and making a view waits for the main
+thread. A window position change on another thread in between ran
+`macdrv_client_surface_update` on a surface without a view; in a window without a client
+view yet, NULL equals NULL, the surface passed for the window's current one, and its view
+was told to hide. Upstream sends `setHidden:` to nil there, which does nothing. The hide
+counter that patch 44 added for the lingering views is read straight from the object.
+
+Patch 50: `macdrv_client_surface_update` leaves a surface without a view alone (the thread
+creating it updates it as soon as the view exists), and the hide requests and the counter
+on the Mac side take nil. 54 starts under the conditions that froze one in five, none
+stuck. This is in every release since 1.1.0 and can freeze Altium the same way; whether the
+"UI freezes" people reported are this was not established.
+
+A view kept alive by its surface until the surface goes was tried first, on the guess that
+an OpenGL context was being attached to a freed view, and taken out again: the freeze
+remained with it, and `NSZombieEnabled` never reported a message to a freed object.
+
+## Properties shows the Components list after a tab switch (26 Dec; patch 51)
+
+With patches 49 and 50 installed, one sequence in Altium was still wrong three times of
+three: Components in front, the dock made 300 px narrower, a click on the Properties tab.
+The panel had the Properties title and still showed the Components list, for good; the next
+resize cured it.
+
+**What Altium does**, from a `+macdrv` trace of that switch. The Properties page
+(`TViewComponent`) ends in a WPF `HwndWrapper` drawn on the GPU: an OpenGL view, three
+client surfaces sharing it. The Components page (`TLazyLoadViewComponent`) ends in a
+`HwndWrapper` with no client surface at all: it is drawn in software, into the window's own
+pixels. At the switch Altium shows the new page at its old size
+(`SetWindowPos(SWP_SHOWWINDOW)`), resizes it, and hides the old page with a plain
+`SWP_HIDEWINDOW`. No `WM_SETREDRAW`. The driver reports the Properties view shown and fully
+visible from then on, and the screen shows the window's own pixels. That is the model's
+`b-software` variant, step `switch-resized`, which fails in 1.1.3 too.
+
+**Not the cause** (each still fails): `WINE_MAC_HOLD_MS=0`, `WINE_MAC_LINGER_MS=0`,
+`WINE_MAC_KEEP_PAUSED=0`. The Direct3D side is not it either: with `+d3d9,+d3d` the last
+four presents are the same blit of the same texture to the drawable.
+
+**The cause**, with a temporary log on the Mac side of the driver:
+
+1. A view that was hidden gets a new surface when it is shown again (patch 35:
+   `needsReattach`, then `clearDrawableLeavingSurfaceOnScreen` and the view set again).
+   `-clearDrawable` ends with `wine_updateBackingSize:NULL`, which zeroes the context's
+   surface size and switches `kCGLCESurfaceBackingSize` off, and
+   `resetSurfaceIfBackingSizeChanged` then writes 0 × 0 to the view.
+2. win32u flags every client surface of a top-level window as updated when anything in the
+   window moves; here, when the old page is hidden. The next present passes
+   `GL_FLUSH_UPDATED` to `macdrv_surface_flush`, which makes the context current again with
+   the window's client size. `wine_updateBackingSize:` finds the size switched off, sets
+   it, finds it different from the view's 0 × 0, and replaces the surface.
+3. That flush runs inside `wglSwapBuffers`, after wined3d has drawn the frame to the back
+   buffer. The swap then shows the new surface's empty buffer: see-through, so the window's
+   own pixels show (the software page: red in the model, the Components list in Altium), or
+   old memory (`switch-resized-hide-first`: neither colour).
+4. The frame that was lost was WPF answering the driver's own "frames were lost" repaint
+   (patch 35) by presenting its kept back buffer again. WPF has nothing more to draw, so
+   the picture stays wrong until a resize or input makes it draw.
+
+Leaving out the re-attach, or the repaint request, makes the three steps pass; both are
+there for good reasons (a view that was hidden does not show its old surface), and without
+the repaint the flag only waits for the next present. With two hardware pages on one
+Direct3D device the context moves from view to view on every present and never takes the
+re-attach path, which is why the all-hardware model passed and this looked like a case
+Altium could not be in.
+
+**Patch 51:** the re-attach puts the surface size back before it attaches the view
+(`-reattachView`), so the next flush finds nothing changed and the frame stays. A real
+change of size arriving inside a swap still replaces the surface after the frame was drawn,
+as upstream does; the program then draws again at the new size.
+
+**Checked.** Model: 24 of 24 steps in all three variants (`b-software` was 21 of 24, in
+1.1.3 as well); `panel_stale_test.sh` all green; `glitch_test.sh` (`panel`, `panel-early`,
+`doc`) and `tab_flash_test.sh` (default, `300 recreate`, `panel_pause_probe`) without black
+between pages; self-test passes; 30 starts of the model, half with `NSZombieEnabled=YES`,
+none stuck. In Altium 26.12 with the module installed, each result photographed at once
+and 5 s later and the same both times: the failing sequence (Components in front, dock
+300 px narrower, Properties) three times, once with an extra widen and narrow in between;
+the same with the dock widened; Properties narrowed 400 px, tab to Components and back;
+Components in front, dock widened 700 px, Properties; a switch to another PCB document and
+back; three drags without a pause; Components squeezed by 900 px and expanded, then
+Properties; Properties squeezed to about 420 px and expanded. All right. Altium's log has
+only its usual lines.
+
+Not covered: the panel while a drag is in progress (no recording of Altium's window was
+made), panels other than Properties and Components, floating panels, and a second monitor.
+
+## A panel left black and white after it is pinned (26 Dec; patch 52)
+
+Reported with patches 48 to 51 installed, with a recording: unpinning the Properties panel
+(the pin button in its header makes it an auto-hide panel that slides out from the window's
+edge) flashed black for about 0.1 s, and pinning it again left the docked panel about 40 %
+black, with a white strip, the slid-out panel's blue caption and a few fragments of the
+panel, for 2.2 to 2.5 s, until the pointer moved over it. Reproduced in Altium 26.12 by
+hovering the edge tab and clicking the pin with injected input (`probes/hover_click.c`; a
+posted click does not open the slid-out panel): there the picture stayed wrong for more
+than 10 s with the pointer still.
+
+**What was on screen.** The window tree was right, and the `+macdrv` trace reported the
+panel's view shown, unclipped and at the dock's place. `lldb` on the live process agreed
+(view not hidden, right frame, right window). The black was the area the driver had cleared
+under the slid-out panel's view (`clear_under_client_view`), the blue caption the slid-out
+panel's header in the window's own pixels, the white the window's own pixels where the dock
+had just been put: the OpenGL view over all of it was empty and see-through. One
+`RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)` on the WPF window put it right at once. So
+again a frame had been lost and WPF had no reason to draw another.
+
+**The cause.** When Altium pins the panel it builds the page again, WPF draws it, and
+then the dock is moved from where the auto-hide strip had left it (off the window's right
+edge) to its docked place: same size, new position. `macdrv_set_view_frame` reset the
+view's surface size (`wine_setBackingSize:{0, 0}`) on every change of frame, moves
+included. From there it is the path of patch 51: the next flush with `GL_FLUSH_UPDATED`
+finds the context's size different from the view's 0 × 0 and replaces the surface. WPF had
+drawn the whole panel before the move and afterwards presented only what changed, so the
+new, empty surface got one fragment (the statistics block at the bottom of the panel).
+
+**Patch 52**, three parts:
+
+1. `macdrv_set_view_frame` resets the surface size only when the size changes. A view that
+   only moves keeps its surface.
+2. A net for the case patch 51 left open: a real change of size that reaches the driver in
+   a flush after the frame was drawn. `resetSurfaceIfBackingSizeChanged` now notes that it
+   replaced the surface; `macdrv_surface_flush` remembers when that happened in a
+   `GL_FLUSH_UPDATED` that was not followed by `GL_FLUSH_PRESENT` (the pair that comes with
+   making the context current, before anything is drawn), and `macdrv_surface_swap` then
+   reports the frame lost, which has the window repainted as patch 35 does for a frame
+   presented without a view. Not seen to fire in the Altium runs below.
+3. `WINE_MAC_GL_LOG=1` writes a line to the log for each step in the life of an OpenGL view
+   and its context on the Mac side: view shown, hidden, moved; context given a view, made
+   to wait, given a new surface (with the sizes); frame presented, frame lost. The `+macdrv`
+   channel only reports what the Wine side asked for, and twice now that was right while
+   the screen was not.
+
+**Checked.** Model: two new steps, `moved` (the dock pushed 300 px to the right and put
+back, same size) and `moved-then-update` (the same, then a small change in the page). Old
+driver: both fail, black 74 to 79 % with a hardware second panel, the second panel's red
+71 to 72 % with a software one. New driver: both pass in both variants. The 24 older steps
+pass in all three variants; `panel_stale_test.sh` all green; `glitch_test.sh` (`panel`,
+`panel-early`, `doc`) and `tab_flash_test.sh` (default, `300 recreate`,
+`panel_pause_probe`) without black between pages; self-test passes; 30 starts of the
+model, half with `NSZombieEnabled=YES`, none stuck. In Altium 26.12: five unpin, slide-out
+and pin cycles, the docked panel right every time; filmed at 60 frames a second, the pin
+showed one white frame in one film and none in the other, and the unpin no black (the old
+panel's right part stays for about a quarter of a second while the board view grows, then
+the slid-out panel appears). With `WINE_MAC_GL_LOG` the pin reads: view moved from
+x = 2275 to x = 1655.5, same size, and no new surface. Also right, photographed at once
+and 5 s later: the dock 300 px narrower, the Components tab and back, the dock widened
+again, squeezed by 900 px and expanded.
+
+**Found on the way: Altium at 60 % of a core after a panel is squeezed.** After a pin
+cycle, squeezing the dock by 900 px (the Properties panel about 520 px wide) took Altium
+from about 15 % of a core to about 60 %, and it stayed there after the dock was widened
+again. The driver of patches 48 to 51 did exactly the same. Cause and fix in the next
+section (patch 53).
+
+Not covered: panels other than Properties, floating panels, a second monitor, a panel
+pinned while a drag is in progress.
+
+## Altium at 60 % of a core after a panel is rebuilt (26 Dec; patch 53)
+
+Seen in three sessions (two traced, one not; drivers with and without patch 52): after a
+pin cycle of the Properties panel and a squeeze of the dock, Altium went from about 15 %
+of a core to 60 to 70 % and stayed there. The log got about a hundred thousand lines
+`wglSetPixelFormatWINE failed to set pixel format 33 on device context 0000000000000000`
+(13 MB in an untraced run; other runs printed `FFFF888888000000` or `00006FFFA99EB790` as
+the device context), then went quiet while the load stayed. Switching to another document
+tab ended it.
+
+**What it was doing.** With `+wgl` the wined3d command thread repeated, several thousand
+times a second and without ever presenting: `wglGetPixelFormat` on a hidden 228 × 61
+top-level window (answer 0), `wglSetPixelFormatWINE(33)` on it, a `SetWindowPos` on it,
+`wglMakeContextCurrentARB` on it. That window is wined3d's "WineD3D fake window", the
+spare window a device falls back to when it cannot use a swap chain's own window. The
+thread was not stuck in a loop: it was WPF's ordinary drawing, with every single draw
+moving the OpenGL context to the spare window again.
+
+**The cause** is in `dlls/wined3d`, in two steps.
+
+1. A wined3d OpenGL context keeps a pointer to the swap chain it last drew to
+   (`context->swapchain`; the source has a FIXME to get rid of it), and
+   `wined3d_context_gl_update_window` reads that swap chain's window and DC on every
+   activation. Nothing clears the pointer when an additional swap chain is destroyed, so
+   from then on the context reads freed memory. WPF has one device for all its windows
+   and a swap chain per window, and destroys a swap chain whenever a panel is rebuilt or
+   resized. While the freed block still holds the old values nothing happens; once the
+   heap reuses it, the context sees "another window and DC" (the three device-context
+   values above are whatever was in that memory), switches to it, fails, and falls back
+   to the spare window. This is why it came and went from one session to the next.
+2. The fallback does not last. On the spare window the context's DC is by definition
+   not the swap chain's, so the next activation "updates" it back to the swap chain's
+   DC, fails again and falls back again: a `GetPixelFormat`, a `SetPixelFormat`, a window
+   position change and a `wglMakeCurrent` for every draw. It ends only when something
+   draws to a live swap chain, which re-points the context (the tab switch). The same
+   happens without any freed memory when the window of a device's own swap chain is
+   destroyed while the device lives on.
+
+Which state Altium is in depends on the start. In some starts WPF creates its Direct3D
+devices at the Home page, on a window that lives as long as Altium. In others it creates
+none until the first pin cycle, three minutes in, and then on the panel's new nested WPF
+window (`CreateDeviceEx` with that window as focus window); until then all WPF panels are
+drawn in software (no `wglSwapBuffers` for them at all). Why WPF sometimes starts without
+a device was not found.
+
+**Reproduced outside Altium** with `probes/d3d9_lost_window_probe.c`
+(`env/d3d9_lost_window_test.sh`): a Direct3D 9Ex device, a frame on an additional swap
+chain, then 2000 clears of a texture. Case `extra` releases that swap chain, destroys its
+window and makes and drops another swap chain without drawing to it; case `devwin`
+destroys the device's own window and draws once to the device's back buffer. Before the
+fix both moved the context to the spare window once per draw (2397 and 2396 times) and
+took 170 to 196 µs per draw against 13.5 µs with nothing destroyed.
+
+**Patch 53**, two parts, both in wined3d:
+
+1. `wined3d_swapchain_gl_cleanup` first runs a step on the command thread that clears
+   `context->swapchain` in every context of the device that points at the swap chain
+   being destroyed. The context then stays where it is until it next draws to a swap
+   chain (`wined3d_context_gl_update_window` already returns early without one).
+2. A context remembers the swap chain DC it could not use (`lost_dc`).
+   `wined3d_context_gl_update_window` leaves a context on the spare window alone while
+   the swap chain's window and DC are still the ones that failed; a new window or DC for
+   the swap chain, or a draw to another swap chain, is tried as before.
+
+`probes/dbgch.c` came out of this as well: it switches a Wine debug channel on and off in
+a running program (name the channel in `WINEDEBUG`, for example `warn+d3d9`, so that it
+has an entry in the table after the PEB; set it to `86` before the program first uses it
+and then to `8f` and back as wanted). A full `+d3d9,+d3d` trace of an Altium start is too
+slow to be useful; this gives one of a few seconds in the middle of a session.
+
+**Checked.** `env/d3d9_lost_window_test.sh`: old wined3d fails cases `extra` and
+`devwin` (2397 and 2396 moves to the spare window, 187 and 193 µs per draw); new wined3d
+passes all three (0, 0 and 1 moves; 14 µs per draw for `none` and `extra`, 20 to 25 µs for
+`devwin`, which stays on the spare window), right pixel in every case. The self-test runs
+it and passes. With the new wined3d the panel model passes its 24 older steps in all three
+variants and the two `moved` steps in the default and the software-panel variant;
+`panel_stale_test.sh` all green; `glitch_test.sh` (`panel`,
+`panel-early`, `doc`) and `tab_flash_test.sh` (default, `300 recreate`,
+`panel_pause_probe`) exit 0; 30 starts of the model, half with `NSZombieEnabled=YES`,
+none stuck. In Altium 26.12 from the test copy, two sessions with `warn+d3d,+wgl` (one
+that created no Direct3D device until the first pin cycle, one that created them when the
+board opened): three pin cycles, the dock squeezed by 900 px and expanded twice, narrowed
+by 300 px, the Components tab and back, widened: no fallback to the spare window, no
+`wglSetPixelFormatWINE failed`, no OpenGL calls at all while idle, the panel right in the
+photograph. For comparison the old wined3d logged 8 fallbacks in one session of this kind
+and 1 in another, without spinning.
+
+The same test and four steps of the panel model (`switch`, `resize`, `moved`,
+`moved-then-update`) also pass with the Wine of the installed app after the two
+`wined3d.dll` files (64- and 32-bit) were put into it.
+
+**Not shown.** The spin itself did not come back in any of the four old-wined3d sessions
+in which it was tried again (it needs the freed block to be reused at the wrong moment), so
+"gone in Altium" rests on the mechanism, the trace of the three sessions that spun and
+the test, not on a before-and-after in Altium.
+
+**Open, found on the way.** (1) After a pin cycle and a squeeze of the dock Altium's
+idle load goes from about 16 % of a core to 25 to 30 % and stays there, also on the Home
+page. Old and new wined3d alike; nothing is drawn through Direct3D or OpenGL meanwhile
+(no `+d3d9`, `+d3d` or `+wgl` line in 3 s), and about half of it is one thread, most
+likely Altium's UI thread. Not looked into. (2) Why WPF sometimes creates no Direct3D
+device at the start (its panels are then drawn in software until something makes one).
+The start's `+d3d9` trace of such a session only has the adapter questions
+(`GetAdapterCount`, `GetAdapterMonitor`, `GetAdapterLUID`, `GetAdapterDisplayModeEx`,
+`GetAdapterIdentifier`, `CheckDeviceType`, `GetDeviceCaps` for both displays) and no
+`CreateDeviceEx`. (3) One start in this series hung before the main window appeared,
+with threads waiting on the loader lock (`RtlpWaitForCriticalSection ... loader_section
+... blocked by 06e0`); old wined3d, traced. Not seen again in five more starts.
+
+A trap for whoever drives Altium with `probes/drag_splitter.c`: when the panel is
+unpinned the dock's splitter is hidden but still takes the drag, and widens the strip
+that holds the edge tabs (56 px) into an empty band. Check that the splitter is visible
+first; dragging it back by the same amount puts the strip right.
