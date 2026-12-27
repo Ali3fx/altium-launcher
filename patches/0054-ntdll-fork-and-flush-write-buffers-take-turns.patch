@@ -1,0 +1,161 @@
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -33,6 +33,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <sched.h>
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #ifdef HAVE_SYS_TIMES_H
+@@ -835,8 +836,38 @@
+ {
+     return !sync_ioctl( handle, IOCTL_CONDRV_IS_UNIX, NULL, 0, NULL, 0 );
+ }
++
+ 
++/* Under Rosetta on a Mac two things stop the whole process for good when they happen at
++ * the same time as NtFlushProcessWriteBuffers(), which asks the kernel for the registers
++ * of every thread: a fork(), and a second flush from another thread. The .NET garbage
++ * collector flushes all the time, so a program that starts another one while it
++ * collects freezes.
++ *
++ * Flushes take turns under a lock (virtual.c). A fork and a flush take turns through two
++ * counters. No lock is held across the fork: it can wait a long time for a thread that
++ * was suspended inside malloc(), and the thread that will let it go on may be the one
++ * that flushes. A fork goes first; it only waits for a walk over the threads that has
++ * already begun. */
++LONG fork_count;   /* threads that are in fork(), or about to be */
++LONG flush_count;  /* set while a thread walks the threads in NtFlushProcessWriteBuffers() */
+ 
++static pid_t fork_process(void)
++{
++    pid_t pid;
++
++#ifdef __APPLE__
++    InterlockedIncrement( &fork_count );
++    while (ReadNoFence( &flush_count )) sched_yield();
++    pid = fork();
++    InterlockedDecrement( &fork_count );
++#else
++    pid = fork();
++#endif
++    return pid;
++}
++
++
+ /***********************************************************************
+  *           spawn_process
+  */
+@@ -863,7 +894,7 @@
+                           winedebug, pe_info))
+         goto done;
+ 
+-    if (!(pid = fork()))  /* child */
++    if (!(pid = fork_process()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */
+         {
+@@ -974,7 +1005,7 @@
+         fcntl( fd[1], F_SETFD, FD_CLOEXEC );
+     }
+ 
+-    if (!(pid = fork()))
++    if (!(pid = fork_process()))
+     {
+         /* in child */
+         close( fd[0] );
+@@ -1078,7 +1109,7 @@
+         isatty(1) && is_unix_console_handle( params->hStdOutput ))
+         stdout_fd = 1;
+ 
+-    if (!(pid = fork()))  /* child */
++    if (!(pid = fork_process()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */
+         {
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -204,6 +204,8 @@
+ extern timeout_t server_start_time;
+ extern sigset_t server_block_set;
+ extern pthread_mutex_t fd_cache_mutex;
++extern LONG fork_count;
++extern LONG flush_count;
+ extern struct _KUSER_SHARED_DATA *user_shared_data;
+ 
+ extern BOOL simulate_writecopy;
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -7062,9 +7062,19 @@
+ 
+ static kern_return_t (*p_thread_get_register_pointer_values)( thread_t, uintptr_t*, size_t*, uintptr_t* );
+ static pthread_once_t tgrpvs_init_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t flush_mutex;
+ 
+ static void tgrpvs_init(void)
+ {
++    pthread_mutexattr_t attr;
++
++    /* Strictly in turn: with the default policy a thread that flushes in a loop takes
++     * the lock again and again, and another one waits a long time for it. */
++    pthread_mutexattr_init( &attr );
++    pthread_mutexattr_setpolicy_np( &attr, PTHREAD_MUTEX_POLICY_FAIRSHARE_NP );
++    pthread_mutex_init( &flush_mutex, &attr );
++    pthread_mutexattr_destroy( &attr );
++
+     p_thread_get_register_pointer_values = dlsym( RTLD_DEFAULT, "thread_get_register_pointer_values" );
+     if (!p_thread_get_register_pointer_values)
+         FIXME( "thread_get_register_pointer_values not supported for NtFlushProcessWriteBuffers\n" );
+@@ -7078,12 +7088,41 @@
+     /* Taken from https://github.com/dotnet/runtime/blob/7be37908e5a1cbb83b1062768c1649827eeaceaa/src/coreclr/pal/src/thread/process.cpp#L2799 */
+     mach_msg_type_number_t count, i;
+     thread_act_array_t threads;
++    struct timespec start = { 0 }, now;
++    BOOL waiting = FALSE;
++    sigset_t sigset;
+ 
+     pthread_once( &tgrpvs_init_once, tgrpvs_init );
+     if (!p_thread_get_register_pointer_values) return STATUS_SUCCESS;
+ 
++    /* One walk at a time, and none while a thread forks: see fork_process() in process.c.
++     * Signals are blocked for the walk, so this thread is not suspended in the middle of
++     * it with the others waiting. */
++    for (;;)
++    {
++        server_enter_uninterrupted_section( &flush_mutex, &sigset );
++        InterlockedIncrement( &flush_count );
++        if (!ReadNoFence( &fork_count )) break;
++        InterlockedDecrement( &flush_count );
++        server_leave_uninterrupted_section( &flush_mutex, &sigset );
++        /* Do not wait long: the fork may itself wait for a thread that our caller has
++         * suspended. The time that has passed has done what the walk is for: writes
++         * from before this call are visible to every thread. */
++        clock_gettime( CLOCK_MONOTONIC, &now );
++        if (!waiting) start = now;
++        else if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 20)
++            return STATUS_SUCCESS;
++        waiting = TRUE;
++        usleep( 250 );
++    }
++
+     /* Get references to all threads of this process */
+-    if (task_threads( mach_task_self(), &threads, &count )) return STATUS_SUCCESS;
++    if (task_threads( mach_task_self(), &threads, &count ))
++    {
++        InterlockedDecrement( &flush_count );
++        server_leave_uninterrupted_section( &flush_mutex, &sigset );
++        return STATUS_SUCCESS;
++    }
+ 
+     for (i = 0; i < count; i++)
+     {
+@@ -7096,6 +7135,8 @@
+         mach_port_deallocate( mach_task_self(), threads[i] );
+     }
+     vm_deallocate( mach_task_self(), (vm_address_t)threads, count * sizeof(threads[0]) );
++    InterlockedDecrement( &flush_count );
++    server_leave_uninterrupted_section( &flush_mutex, &sigset );
+     return STATUS_SUCCESS;
+ }
+ 

@@ -148,6 +148,7 @@ runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 | A side panel showing the panel of the tab before it, until the next resize or click | patch 51 |
 | A side panel left black and white after it is pinned | patch 52 |
 | Altium at 60 % of a processor core after a panel was rebuilt | patch 53 |
+| Altium freezing for good while it opened documents or started a helper program | patch 54 |
 | Command as Ctrl (optional), Command-Shift-Z as Redo | Settings › Use Mac shortcuts; patch 46 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
@@ -282,6 +283,7 @@ runner (Actions › Release build › Run workflow).
 | 51 | a view shown again keeps its surface size, so the next present does not replace the surface and lose the frame (a WPF panel showing the software-drawn panel of the tab before it) |
 | 52 | a view that moves without changing size keeps its OpenGL surface, and a frame lost to a change of size has the window repainted (a WPF panel left black and white after Altium docks it again); `WINE_MAC_GL_LOG=1` logs the Mac side of each OpenGL view |
 | 53 | wined3d: a context no longer points at a destroyed swap chain, and stays on the spare window once it had to fall back to it (every draw moved the OpenGL context to the spare window and back after WPF closed a panel's swap chain: Altium at 60 % of a core) |
+| 54 | ntdll: a fork and a flush of the write buffers take turns, and so do two flushes (under Rosetta they stop each other for good: Altium froze when it started a program while the .NET collector ran) |
 
 ## Support
 

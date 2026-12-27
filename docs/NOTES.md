@@ -2189,3 +2189,76 @@ into the installed app's preferences. Test copies have their own identifier sinc
 **Not done.** People who only open the Altium Designer app never see the launcher's
 window, so they are not told about updates. The 1.1.x apps have no updater: getting to
 the first version with it is one more manual download.
+
+## Altium "Not Responding" while it opens many documents (27 Dec; patch 54)
+
+Seen on 1.2.0: the user opened the Kame_MB sample (35 sheets) and four boards one after
+the other; at the 28th sheet Altium stopped for good. 0 % CPU, 305 threads, 6 GB, 33
+Direct3D 11 devices and 27 swap chains made, no error in the log, 48 GB Mac with 85 %
+memory free. Not a limit: a deadlock.
+
+`sample <pid>` (read-only; it does resolve `ntdll.so` and `winemac.so` under Rosetta)
+showed two threads that were not simply waiting:
+
+- Altium's main thread in `NtCreateUserProcess` › `spawn_process`, inside `fork()`. No
+  child process existed.
+- a .NET collector thread in `NtFlushProcessWriteBuffers` ›
+  `thread_get_register_pointer_values` › `thread_get_state`. Wine's Mac version of this
+  call (taken from CoreCLR) asks the kernel for the registers of every thread to force
+  each through a memory barrier.
+
+Both ended in "Rosetta Runtime Routines". The Cocoa main thread was idle. Stock code on
+both sides; none of our patches.
+
+**Reproduced** with `probes/fork_flush_probe.c`: some threads call
+`FlushProcessWriteBuffers` in a loop, some start a process and wait for it, 40 only sleep.
+On the unpatched build it froze inside the first second, three runs out of three, and the
+whole process with it: the probe's own watchdog thread never printed a line.
+
+What the probe showed on the way, each a build and a round of runs:
+
+1. One mutex around the fork and around the walk fixes the plain race, but needs
+   `PTHREAD_MUTEX_POLICY_FAIRSHARE_NP`: with the default policy a thread that flushes in a
+   loop takes the lock again and again and process starts drop from 824 to 26 in 30 s.
+2. Wine suspends a thread wherever it is, Unix side included (`usr1_handler` ›
+   `wait_suspend`). A collector suspends threads and then flushes. A thread suspended in
+   the middle of a fork kept the mutex and the flush waited for good.
+3. With signals blocked while the mutex is held it still froze: one thread suspended
+   inside `malloc()` holds the zone lock, a second one's `fork()` waits for that lock in
+   `libSystem_atfork_prepare` with the mutex held, and the collector that would resume
+   the first waits for the mutex. So no lock may be held across `fork()`.
+4. Letting the flush skip only the thread that is forking does not help. The clash is
+   between a walk and any fork.
+5. Two walks at once from two threads freeze by themselves, with no fork at all (seen
+   once the forks only waited for the walks: both flushing threads sat in
+   `thread_get_state`).
+
+**Patch 54** (`dlls/ntdll/unix/process.c`, `virtual.c`):
+
+- Walks take turns under `flush_mutex` (fair-share), with signals blocked for the walk.
+- A fork and a walk take turns through two counters, Dekker's way. `fork_process()` raises
+  `fork_count`, waits until `flush_count` is zero, forks, lowers it. The flush raises
+  `flush_count` and looks at `fork_count`; if a fork is on it steps back and tries again
+  for at most 20 ms, then returns without walking. The fork goes first and nothing is
+  held across it, so the cycle of point 3 cannot form.
+- Returning without the walk is sound: the call exists to make writes from before it
+  visible to all threads, and 20 ms have done that. Until Wine 10 the call did nothing
+  at all on a Mac.
+- Signals stay unblocked across the fork on purpose: a thread that waits in `fork()` for
+  a lock must still be able to answer a suspend request.
+
+Checked (`env/fork_flush_test.sh`, in the self-test): with a collector thread, without
+one, and with 4 flushing, 6 starting and 300 idle threads: all three run to the end.
+Four minutes of the default case: 5,317 processes started against 505,036 flushes.
+Process starts alone cost the same as before (824 against 824 in 30 s).
+
+Not fixed, and in stock Wine too: a thread suspended inside `fork()` (the signal arrives
+as the call returns) holds the malloc locks until it is resumed, and a flush in that
+time costs its 20 ms. Two collector-like threads that keep all starting threads suspended
+most of the time starve them (69 starts in 30 s); nothing real does that.
+`dlls/localspl/cups.c` and `dlls/netapi32/unixlib.c` still call `fork()` directly
+(printing through a pipe command, changing an SMB password).
+
+Not confirmed in Altium itself: the freeze needed a process start to land inside a
+collection, and cannot be made to order there.
+

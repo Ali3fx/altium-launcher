@@ -4,6 +4,10 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+### Fixed
+
+- Altium freezing for good ("Not Responding") while it opened documents (patch 54).
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

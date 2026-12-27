@@ -56,6 +56,7 @@ check "panel sliding over Direct3D leaves no strips (patch 28)" "D3D view hidden
 check "panels keep no stale picture after a pause (patch 48)" "PANELS OK" run panel_stale_probe.exe dock-after-pause paused-view-hidden pending-child
 check "painting into another process's window (patch 30)" "100% red" run cross_paint_probe.exe
 check "Direct3D 9 keeps its speed after a window is destroyed (patch 53)" "LOST WINDOW OK" env E="$E" "$proj/env/d3d9_lost_window_test.sh"
+check "Starting a program while .NET collects does not freeze (patch 54)" "NO FREEZE OK" env E="$E" "$proj/env/fork_flush_test.sh" 15
 check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
 check "Mac shortcuts switch"                    "^shortcuts=mac"        /bin/sh -c "'$E' shortcuts mac >/dev/null; '$E' status"
