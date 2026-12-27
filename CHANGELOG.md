@@ -4,9 +4,16 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-27
+
 ### Fixed
 
 - Altium freezing for good ("Not Responding") while it opened documents (patch 54).
+
+### Updating
+
+From 1.2.0: **Altium Launcher › Check for Updates…**. From 1.1.x: quit Altium, download the
+DMG and replace the app in Applications once.
 
 ## [1.2.0] - 2026-12-26
 
@@ -186,6 +193,7 @@ Builds before 1.0 were called Lumen. On first start Altium Launcher moves their 
 `~/Library/Application Support/Lumen` to `~/Library/Application Support/Altium Launcher` (and the
 logs likewise) and remakes the Altium Designer app. Move the old Lumen app to the Trash.
 
+[1.2.1]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.2.0
 [1.1.4]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.4
 [1.1.3]: https://github.com/Ali3fx/altium-launcher/releases/tag/v1.1.3
