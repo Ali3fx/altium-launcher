@@ -2262,3 +2262,14 @@ most of the time starve them (69 starts in 30 s); nothing real does that.
 Not confirmed in Altium itself: the freeze needed a process start to land inside a
 collection, and cannot be made to order there.
 
+### The panel test's seven "failures" on 27 Dec
+
+`env/wpf_panels_test.sh` run without arguments failed seven `switch-*` steps with
+"green=73% white=3% magenta=23%", the same with and without patch 54. Not a fault in the
+driver: those steps need 1.8 s for their own sequence (Components in front, dock made
+narrower, Properties back), the probe judges after its `settle` time, 1.5 s by default,
+and so wrote down the state before the last move while the picture was taken after it.
+The picture was right (Properties, green, 380 wide); the width it was measured against
+was not. The script now passes `settle 5000` unless it is given one, and all 26 steps
+pass in both modes with two external displays connected.
+

@@ -3,6 +3,9 @@
 # panels are) in a throwaway environment and looks at the screen after each step: the panel
 # has to show the page in front (green), never the hidden one (red) and no black.
 #   wpf_panels_test.sh [b-first] [b-software] [settle <ms>] [step ...]
+# Waits 5 s after each step before it looks (settle 5000) unless told otherwise: the switch-*
+# steps need 1.8 s for their own sequence, and with the probe's 1.5 s they are judged before
+# they are done and fail with "magenta=23%".
 # Needs C:\wpftest in the environment (the .NET runtime copy and wpfpanels.exe/.dll, see
 # probes/wpf/wpftest.cs). A good line reads "ok": green with the white box, nothing else.
 set -uo pipefail
@@ -13,6 +16,7 @@ E="${E:-$B/app/Altium Launcher.app/Contents/Resources/support/engine.sh}"
 W="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/wpftest"
 [ -f "$W/wpfpanels.dll" ] || { echo "no wpfpanels.dll in $W" >&2; exit 2; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+case " $* " in *" settle "*) ;; *) set -- settle 5000 "$@" ;; esac
 ( cd "$W" && "$E" run 'C:\wpftest\wpfpanels.exe' "$@" > "$tmp/log" 2>&1 & )
 # A picture of the test window alone, by its window number: nothing else on the desktop is
 # in it, and another program's window in front of it does not matter. Falls back to the
@@ -25,7 +29,7 @@ shot() {
   else screencapture -x -R 30,30,500,300 -t png "$1" 2>/dev/null; fi
 }
 seen=0
-for i in $(seq 1 1500); do
+for i in $(seq 1 4500); do   # up to 7.5 min: 26 steps of 8 s each with settle 5000
   n=$(grep -a -c '^SHOT ' "$tmp/log" 2>/dev/null); n=${n:-0}
   if [ "$n" -gt "$seen" ]; then
     seen=$n; name=$(grep -a '^SHOT ' "$tmp/log" | tr -d '\r' | sed -n "${n}p" | cut -d' ' -f2)
