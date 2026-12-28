@@ -2302,3 +2302,21 @@ so a real Segoe UI is still used.
 constructor throws at `GlyphFont.get_TextHeight` without the replacement, and completes and
 measures text with it. `probes/ui_font_probe.c` (in the self-test) checks the font lookup alone.
 In Altium 26.11.1 the Constraint Manager opens with the setting in place.
+
+*Checked again* (28 Dec) in Altium 26.12.2 (.NET 10.0.10) with a copy of the Bluetooth Sentinel
+example: Design > Migrate Project to Constraint Manager Flow ends in the exception without the
+setting; with it the Clearances, Physical, Electrical and All Rules views open and draw.
+A Segoe UI that is installed wins over Arial in DirectWrite only if it is listed in
+`HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts`; a file merely copied to
+`C:\windows\Fonts` is seen by GDI alone.
+
+## Wine crashed at address 0 on macOS 15 and 26 (28 Dec, issue 1)
+
+Releases up to 1.2.1 were built with the macOS 27 SDK for macOS 15. That SDK declares `pipe2()`,
+so configure set `HAVE_PIPE2`; older systems do not have the function, the weak import is null
+there, and `server_pipe` in ntdll called it at every start. `build_wine.sh` now sets
+`ac_cv_func_pipe2=no`; Wine then uses `pipe()` and `fcntl()`. It was the only such import in
+the app; the self-test looks for new ones. (`__ulock_wait2` is weak on purpose, in msync.c.)
+
+The failed attempt left a `system.reg`, so the next one skipped creating the environment.
+`prefix_state` now also wants `kernel32.dll` in `system32`.

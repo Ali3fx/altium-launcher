@@ -35,6 +35,20 @@ check() {   # name, text expected in the output (grep -E), command...
 P="$ALTIUM_LAUNCHER_HOME/prefix/drive_c/probes"
 run() { local exe="$1"; shift; ( cd "$P" && "$E" run "C:\\probes\\$exe" "$@" ); }
 
+# A function that is newer than macOS 15 becomes a weak import: null on an older macOS, where
+# calling it crashes. The three left out are in macOS 15 (DXMT links everything weakly).
+newer_functions() {
+  local f
+  for f in "$app"/Contents/Resources/wine/bin/* "$app"/Contents/Resources/wine/lib/*.dylib \
+           "$app"/Contents/Resources/wine/lib/wine/x86_64-unix/*; do
+    /usr/bin/nm -m "$f" 2>/dev/null | grep 'undefined) weak external .*(from libSystem)' | grep -v -E ' (___ulock_wait2|__availability_version_check|_dispatch_once_f) ' | sed "s|^|$(basename "$f"):|"
+  done | grep . || echo "none"
+}
+check "no system functions newer than macOS 15" "^none$" newer_functions
+# What a failed first attempt leaves behind: a registry and nothing else.
+mkdir -p "$ALTIUM_LAUNCHER_HOME/prefix"
+printf 'WINE REGISTRY Version 2\n;; All keys relative to \\\\Machine\n\n#arch=win64\n' > "$ALTIUM_LAUNCHER_HOME/prefix/system.reg"
+check "a half-made environment counts as missing" "^prefix=missing" "$E" status
 check "create the Windows environment"          "environment is ready"  "$E" prefix --scale 2
 check "environment reported ready"              "^prefix=ready"         "$E" status
 mkdir -p "$P"; cp "$proj"/probes/*.exe "$P/" 2>/dev/null

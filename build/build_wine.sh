@@ -149,6 +149,9 @@ configure_wine() {  # runs inside $BUILD/wine
   [ -f .configured ] && return 0
   local prefix="$DIST"
   [ "$RELOCATABLE" = 1 ] && prefix="$NEUTRAL_PREFIX"
+  # The macOS 27 SDK declares pipe2(), which macOS 15 and 26 do not have. The linker makes it
+  # a weak import, so there Wine called address 0 as it started. Wine has its own fallback.
+  export ac_cv_func_pipe2=no
   "$1/configure" --prefix="$prefix" --build=$TRIPLE --host=$TRIPLE \
     --enable-archs=i386,x86_64 --without-x --disable-tests --without-gstreamer \
     --without-sdl --without-inotify --with-vulkan \

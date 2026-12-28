@@ -46,7 +46,9 @@ INSTALLER='(AltiumDesignerSetup|AltiumInstaller|Authorizer)[^\\/]*\.exe'
 has_rosetta() { /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; }
 altium_running() { /usr/bin/pgrep -i -f "$RUNNING" >/dev/null; }
 prefix_state() {   # missing | unconfigured | ready
-  if [ ! -f "$WINEPREFIX/system.reg" ]; then echo missing
+  # Wine's server writes system.reg even when creating the environment failed right after;
+  # without Windows' own files it is still missing, and is created again.
+  if [ ! -f "$WINEPREFIX/system.reg" ] || [ ! -f "$WINEPREFIX/drive_c/windows/system32/kernel32.dll" ]; then echo missing
   elif [ "$(/bin/cat "$MARKER" 2>/dev/null)" != "config=$CONFIG_VERSION" ]; then echo unconfigured
   else echo ready; fi
 }

@@ -4,10 +4,18 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-28
+
 ### Fixed
 
+- Wine crashing on macOS 15 and 26, so that the Windows environment could not be created (#1).
 - The Constraint Manager failing to open with "Object reference not set to an instance of an
-  object": its grid needs Segoe UI, which a Mac does not have. Arial now stands in for it.
+  object" (#2, by @LeBonSushi).
+
+### Updating
+
+From 1.2.x: **Altium Launcher › Check for Updates…**. From 1.1.x: quit Altium, download the
+DMG and replace the app in Applications once.
 
 ## [1.2.1] - 2026-12-27
 
