@@ -4,6 +4,11 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+### Fixed
+
+- The Constraint Manager failing to open with "Object reference not set to an instance of an
+  object": its grid needs Segoe UI, which a Mac does not have. Arial now stands in for it.
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed

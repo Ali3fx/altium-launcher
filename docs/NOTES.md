@@ -2273,3 +2273,32 @@ The picture was right (Properties, green, 380 wide); the width it was measured a
 was not. The script now passes `settle 5000` unless it is given one, and all 26 steps
 pass in both modes with two external displays connected.
 
+## Constraint Manager: NullReferenceException without Segoe UI (28 Dec)
+
+Seen with Altium 26.11.1 on macOS 26.7.3: opening the Constraint Manager shows "Exception has
+been thrown by the target of an invocation", with a `NullReferenceException` inside.
+
+*Found with* the .NET runtime's own event recording, switched on in `launch.env`:
+
+    DOTNET_EnableEventPipe=1
+    DOTNET_EventPipeOutputStreaming=1
+    DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x8038:5
+    DOTNET_EventPipeOutputPath=C:\trace_{pid}.nettrace
+
+It writes every managed exception with its stack. Without the streaming line the file stayed
+empty here when Altium was closed. The exception came from a control created from XAML, 12 ms
+after `WriteableBitmapEx.Wpf.dll` was loaded.
+
+*Cause.* That control is `FastWpfGrid.FastGridControl`. Its constructor sets the font size and
+measures its default font, "Segoe UI". The font is not on a Mac, so WPF has no `GlyphTypeface`
+for it, and `GlyphFont.TextHeight` uses the null.
+
+*Fix.* `apply_settings` sets `HKCU\Software\Wine\Fonts\Replacements`, "Segoe UI" = "Arial";
+`CONFIG_VERSION` is 3, so existing environments get it at the next start. DirectWrite ignores a
+replacement for a family that is installed (checked with Tahoma = Arial: Tahoma stayed Tahoma),
+so a real Segoe UI is still used.
+
+*Checked* with Altium's own `FastWpfGrid.dll` in a small WPF program on Altium's .NET 8.0.15: the
+constructor throws at `GlyphFont.get_TextHeight` without the replacement, and completes and
+measures text with it. `probes/ui_font_probe.c` (in the self-test) checks the font lookup alone.
+In Altium 26.11.1 the Constraint Manager opens with the setting in place.

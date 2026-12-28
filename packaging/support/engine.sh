@@ -90,6 +90,9 @@ shortcut_settings() {   # mac|windows
 #   WPF (the multi-board schematic, ActiveBOM) draws with Direct3D 9 on OpenGL; Altium's
 #   OpenGL views are see-through where nothing was drawn, as on Windows (patches 35, 36).
 #   No Wine crash dialog: the launcher shows a Mac alert with the log instead.
+#   Segoe UI, the Windows interface font, is not on a Mac. The grid of the Constraint Manager
+#   uses it without checking that it exists and throws a NullReferenceException; Arial, which
+#   every Mac has, stands in. Wine ignores the replacement where the real font is installed.
 #   Raise CONFIG_VERSION in common.sh when this changes, so existing environments get it.
 apply_settings() {
   reg_import 'REGEDIT4
@@ -108,6 +111,9 @@ apply_settings() {
 
 [HKEY_CURRENT_USER\Software\Wine\WineDbg]
 "ShowCrashDialog"=dword:00000000
+
+[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]
+"Segoe UI"="Arial"
 ' || return 1
   # DXMT (Direct3D 11 on Metal): Wine only finds winemetal.dll inside the environment.
   /bin/cp "$WINEROOT/lib/wine/x86_64-windows/winemetal.dll" "$WINEPREFIX/drive_c/windows/system32/" || return 1
