@@ -4,6 +4,8 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-28
+
 ### Added
 
 - **Check for Updates…** in Settings, with the launcher's version.
@@ -13,6 +15,11 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 - After an update, Altium Launcher asking to create the Windows environment again. It now applies
   its new settings by itself.
 - That button setting the resolution back to the screen's default.
+
+### Updating
+
+From 1.2.x: **Altium Launcher › Check for Updates…**. From 1.1.x: quit Altium, download the
+DMG and replace the app in Applications once.
 
 ## [1.2.2] - 2026-12-28
 

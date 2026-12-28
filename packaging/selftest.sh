@@ -109,6 +109,7 @@ if [ "$windows" = 1 ]; then
     sleep 1; printf '100 key 1 8 s\\n' > '$BUILDROOT/keys.txt'; sleep 1; printf '100 key 6 10 Z\\n' > '$BUILDROOT/keys.txt'
     sleep 5; tr '\\n' ' ' < '$BUILDROOT/keys.out'"
   "$E" shortcuts windows >/dev/null
+  check "newer settings are applied after an update" "SETTINGS OK" "$proj/env/settings_update_test.sh" "$app/Contents/MacOS/AltiumLauncher"
   check "floating panel: left edge resizes (patch 25)"  "nc left down +10"  env ALTIUM_WINE_WORK="$BUILDROOT" "$proj/env/edge_resize_test.sh" selftest
   rm -f "$BUILDROOT/prefixes/selftest"
   # Edge WebView2 (Altium's Home page) needs Altium's environment, where the runtime is
