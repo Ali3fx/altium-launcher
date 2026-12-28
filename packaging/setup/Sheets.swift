@@ -13,6 +13,16 @@ struct SettingsSheet: View {
             SheetHeader(title: "Settings") { model.sheet = nil }
             Form {
                 Section {
+                    HStack(spacing: 10) {
+                        Text("Version \(model.appVersion)")
+                        Spacer()
+                        if model.checkingForUpdates { ProgressView().controlSize(.small) }
+                        Button("Check for Updates…") { Updates.checkNow(model: model) }
+                            .disabled(!model.idle || model.checkingForUpdates)
+                    }
+                } header: { Text("Altium Launcher") }
+
+                Section {
                     LabeledContent("Installed version", value: s.altium == nil ? "Not installed"
                                    : (s.altiumVersion.isEmpty ? "Unknown" : s.altiumVersion))
                     HStack {

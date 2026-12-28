@@ -67,11 +67,15 @@ enum Updates {
         }
     }
 
-    /// From the menu: always answers.
+    /// From the menu and Settings: always answers.
     static func checkNow(model: Model) {
+        guard !model.checkingForUpdates, !model.updating else { return }
         let current = model.appVersion
+        model.checkingForUpdates = true
         Task {
-            guard let latest = await latestRelease() else {
+            let found = await latestRelease()
+            model.checkingForUpdates = false
+            guard let latest = found else {
                 alert("Couldn’t check for updates", "GitHub could not be reached, or no release has been published yet.")
                 return
             }

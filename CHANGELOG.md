@@ -4,6 +4,16 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+### Added
+
+- **Check for Updates…** in Settings, with the launcher's version.
+
+### Fixed
+
+- After an update, Altium Launcher asking to create the Windows environment again. It now applies
+  its new settings by itself.
+- That button setting the resolution back to the screen's default.
+
 ## [1.2.2] - 2026-12-28
 
 ### Fixed

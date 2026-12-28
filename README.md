@@ -117,7 +117,7 @@ macOS versions are untried.
 
 **Where things are:** the Windows environment and Altium live in
 `~/Library/Application Support/Altium Launcher` (Altium's C: drive is `prefix/drive_c`), logs in
-`~/Library/Logs/Altium Launcher`. To update, choose **Altium Launcher › Check for Updates…** (or
+`~/Library/Logs/Altium Launcher`. To update, choose **Check for Updates…** in Settings or the Altium Launcher menu (or
 replace the app by hand); your environment and Altium stay.
 To remove everything, quit Altium and choose **Settings › Uninstall…**: the Altium Designer app,
 those two folders and, if you like, Altium Launcher itself move to the Trash (so does anything

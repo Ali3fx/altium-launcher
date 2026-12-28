@@ -18,7 +18,7 @@
 //       how it looks in a live, selected window; does not offer to move to Applications)
 //   AltiumLauncher --snapshot out.png [state] [light|dark]
 //       draw the window into a picture and quit (for checking the layout). States:
-//       fresh environment noaltium found installing problem ready returning running live,
+//       fresh environment outdated updating noaltium found installing problem ready returning running live,
 //       the sheets settings activity help about, and uninstall (the question before uninstalling)
 
 import AppKit
@@ -110,6 +110,13 @@ func snapshot(to path: String, state: String, appearance: String) {
         s = Status(); s.spaceMouseDriver = true; s.spaceMouseAvailable = true
     case "environment":
         s.prefix = "missing"; s.altium = nil; s.spaceMouseOn = false
+    case "outdated":           // after an update with newer settings, if applying them failed and was dismissed
+        s.prefix = "unconfigured"
+    case "updating":           // the same, while they are applied
+        s.prefix = "unconfigured"
+        model.working = .environment
+        model.note = "Applying this version’s settings. This takes a few seconds."
+        model.lastLine = "Applying the settings Altium needs."
     case "noaltium":
         s.altium = nil; s.spaceMouseOn = false
     case "found":

@@ -67,7 +67,7 @@ struct MainView: View {
         switch model.screen {
         case .loading, .setup: return "Altium Launcher"
         case .working(.rosetta): return "Installing Rosetta"
-        case .working(.environment): return "Creating the Windows environment"
+        case .working(.environment): return model.settingsOutdated ? "Updating settings" : "Creating the Windows environment"
         case .working(.altium): return "Installing Altium Designer"
         case .problem(let step): return "\(step.title) didn’t finish"
         case .ready: return "Ready"
@@ -82,6 +82,7 @@ struct MainView: View {
         case .setup(.rosetta):
             return "Altium Designer on your Mac. Set up once, then it opens like any Mac app: no virtual machine, no Windows licence."
         case .setup(.environment):
+            if model.settingsOutdated { return "This version has newer settings for Altium’s Windows environment. Your files and choices stay as they are." }
             return "Next, a private Windows environment for Altium. Nothing else on this Mac is changed."
         case .setup(.altium):
             return model.foundInstaller != nil
@@ -121,7 +122,7 @@ struct MainView: View {
         case .setup(.rosetta):
             PrimaryButton(title: "Install Rosetta") { model.installRosetta() }
         case .setup(.environment):
-            PrimaryButton(title: "Create Windows Environment") { model.createEnvironment() }
+            PrimaryButton(title: model.settingsOutdated ? "Apply Settings" : "Create Windows Environment") { model.createEnvironment() }
         case .setup(.altium):
             VStack(spacing: 12) {
                 if let found = model.foundInstaller {
@@ -210,7 +211,7 @@ struct StepsCard: View {
         case .environment:
             switch s.prefix {
             case "ready": return "Ready"
-            case "unconfigured": return "Found; Altium’s settings still need to be applied"
+            case "unconfigured": return "Installed; this version’s settings still need to be applied"
             default: return "A private folder that looks like Windows to Altium"
             }
         case .altium:

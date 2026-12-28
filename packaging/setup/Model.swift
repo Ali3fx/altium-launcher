@@ -73,6 +73,7 @@ final class Model: ObservableObject {
     @Published var loaded = false
     @Published var foundInstaller: URL? = nil
     @Published var sheet: Sheet? = nil
+    @Published var checkingForUpdates = false
     @Published var updating = false          // an update of this app is being installed (Updates.swift)
 
     enum Sheet: String, Identifiable { case settings, activity, help, about; var id: String { rawValue } }
@@ -83,6 +84,7 @@ final class Model: ObservableObject {
     private var timer: Timer?
     private var lastArguments: [String] = []
     private var triedApp = false
+    private var triedSettings = false
     var fake = false
 
     init() {
@@ -100,10 +102,15 @@ final class Model: ObservableObject {
         if let step = working { return .working(step) }
         if problem != nil, let step = failedStep { return .problem(step) }
         if !status.rosetta { return .setup(.rosetta) }
+        // Altium is open on an earlier version's settings: they are applied once it has quit.
+        if settingsOutdated && status.running { return .running }
         if status.prefix != "ready" { return .setup(.environment) }
         if status.altium == nil { return .setup(.altium) }
         return status.running ? .running : .ready
     }
+
+    /// The environment exists, but this version of Altium Launcher has newer settings for it.
+    var settingsOutdated: Bool { status.prefix == "unconfigured" }
 
     func isDone(_ step: Step) -> Bool {
         switch step {
@@ -200,6 +207,13 @@ final class Model: ObservableObject {
             let hasRun = Model.hasAltiumLog(in: s.logs)
             if hasRun != altiumHasRun { altiumHasRun = hasRun }
             loaded = true
+            // After an update with newer settings: apply them without asking, as launcher.sh does
+            // when Altium starts. Once per session; if it fails, the window offers Try Again.
+            if s.rosetta && settingsOutdated && !s.running && idle && !triedSettings {
+                triedSettings = true
+                createEnvironment()
+                return
+            }
             // Once Altium is installed, make the Altium Designer app (or remake it after
             // Altium Launcher was updated), once per session so a failure does not repeat forever.
             if s.ready && !s.running && (s.altiumAppState == "none" || s.altiumAppState == "stale") && idle && !triedApp {
@@ -237,12 +251,13 @@ final class Model: ObservableObject {
                 if step == nil { sheet = .activity }
             }
             // the new status first: the control must not show the old value in between
-            if change != nil && !fake { await reload() }
+            let reloadFirst = change != nil || step == .environment
+            if reloadFirst && !fake { await reload() }
             working = nil
             chore = .none
             applying = nil
             self.note = ""
-            if change == nil { refresh() }
+            if !reloadFirst { refresh() }
         }
     }
 
@@ -255,7 +270,13 @@ final class Model: ObservableObject {
 
     func installRosetta() { perform(step: .rosetta, note: "macOS is installing Apple's Rosetta.", ["rosetta"]) }
 
+    /// Creates the environment, or brings an existing one up to this version's settings.
+    /// Only a new one gets this screen's scaling; an existing one keeps the user's choice.
     func createEnvironment() {
+        if settingsOutdated {
+            perform(step: .environment, note: "Applying this version’s settings. This takes a few seconds.", ["prefix"])
+            return
+        }
         let scale = (NSScreen.main?.backingScaleFactor ?? 2) >= 2 ? "2" : "1"
         perform(step: .environment, note: "Creating a private Windows environment for Altium. This takes a minute or two.",
                 ["prefix", "--scale", scale])
