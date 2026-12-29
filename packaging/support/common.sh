@@ -18,7 +18,7 @@ if [ -z "${ALTIUM_LAUNCHER_LOGS:-}" ] && [ ! -e "$LOGDIR" ] && [ -d "$HOME/Libra
   /bin/mv "$HOME/Library/Logs/Lumen" "$LOGDIR" 2>/dev/null || true
 fi
 MARKER="$WINEPREFIX/.altium-on-mac"                # written once our settings are applied
-CONFIG_VERSION=3                                   # 3: a stand-in for Segoe UI
+CONFIG_VERSION=4                                   # 4: Microsoft Sans Serif, else Arial, for Segoe UI
 # The separate "Altium Designer" app Altium Launcher makes (engine.sh app): its own name and icon in
 # the Dock, while Wine and the data stay Altium Launcher's. ALTIUM_LAUNCHER_APPS_DIR overrides the folder.
 ALTIUM_APP_ID="io.github.ali3fx.altium-launcher.altium"

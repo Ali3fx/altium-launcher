@@ -1,0 +1,321 @@
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -222,6 +222,9 @@
+ extern struct macdrv_client_surface *macdrv_client_surface_create_deferred(HWND hwnd);
+ extern struct macdrv_client_surface *macdrv_client_surface_create_shared(HWND hwnd);
+ extern BOOL macdrv_client_surface_is_shown(struct macdrv_client_surface *surface);
++extern void macdrv_client_surface_presented_by(struct macdrv_client_surface *surface, void *context);
++extern void macdrv_opengl_context_destroyed(void *context);
++extern void macdrv_client_surface_revive(struct macdrv_client_surface *surface, void *context);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
+ extern void release_win_data(struct macdrv_win_data *data);
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -1514,6 +1514,11 @@
+         pbuffer = context->draw_pbuffer;
+     }
+ 
++    /* a context is about to draw to a view that was hidden as dead: show it first, or
++     * the frame goes to a view that cannot be drawn to and is lost */
++    if (!read && view && context->draw_client)
++        macdrv_client_surface_revive(impl_from_client_surface(context->draw_client), context);
++
+     if (view || !pbuffer)
+         macdrv_make_context_current(context->context, view, cgrect_from_rect(view_rect));
+     else
+@@ -2867,6 +2872,7 @@
+ 
+     if (context->draw_client) client_surface_release(context->draw_client);
+     macdrv_dispose_opengl_context(context->context);
++    macdrv_opengl_context_destroyed(context);   /* see "Dead OpenGL views" in window.c */
+     free(context);
+     return TRUE;
+ }
+@@ -2916,6 +2922,7 @@
+     {
+         struct client_surface *client = context->draw_client ? context->draw_client : base->client;
+ 
++        if (client) macdrv_client_surface_presented_by(impl_from_client_surface(client), context);
+         if (client && !macdrv_client_surface_is_shown(impl_from_client_surface(client)))
+         {
+             HWND hwnd = client->hwnd;
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1463,6 +1463,10 @@
+         macdrv_set_view_hidden_unless_changed(ended[i], 100);
+     }
+ }
++
++static volatile int dead_view_count;
++static void dead_views_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
++                             const BITMAPINFO *info, const void *bits);
+ 
+ /***********************************************************************
+  *              macdrv_lingering_flush
+@@ -1479,7 +1483,9 @@
+     int i, count = 0, width = info->bmiHeader.biWidth, height = abs(info->bmiHeader.biHeight);
+     int stride = info->bmiHeader.biSizeImage / max(height, 1);
+ 
+-    if (!lingering_count || info->bmiHeader.biBitCount != 32) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    if (dead_view_count) dead_views_flush(window, surface_rect, dirty, info, bits);
++    if (!lingering_count) return;
+     pthread_mutex_lock(&linger_mutex);
+     linger_purge();
+     for (i = lingering_count - 1; i >= 0; i--)
+@@ -1525,8 +1531,18 @@
+  * they do to one window on Windows. The view lives as long as one of them does.
+  */
+ #define MAX_SHARED_VIEWS 256
+-static struct { HWND hwnd; macdrv_view view; int refs; BOOL shown; } shared_views[MAX_SHARED_VIEWS];
++static struct
++{
++    HWND hwnd; macdrv_view view; int refs; BOOL shown;
++    /* see "Dead OpenGL views" */
++    void *presenter;            /* the OpenGL context that presented to the view last */
++    BOOL dead;                  /* that context was destroyed, and nothing presented since */
++    BOOL covered;               /* GDI has drawn over the dead view: it is hidden */
++    macdrv_window window;       /* the Mac window holding the view, and the view's frame in */
++    RECT rect;                  /* that window's content coordinates, at the last update */
++} shared_views[MAX_SHARED_VIEWS];
+ static int shared_view_count;
++/* dead_view_count (declared above macdrv_lingering_flush): dead and not yet covered */
+ static pthread_mutex_t shared_view_mutex = PTHREAD_MUTEX_INITIALIZER;
+ 
+ /* the view the window's OpenGL surfaces share, with one more user; NULL if there is none */
+@@ -1556,8 +1572,10 @@
+     {
+         shared_views[shared_view_count].hwnd = hwnd;
+         shared_views[shared_view_count].view = view;
++        memset(&shared_views[shared_view_count], 0, sizeof(shared_views[0]));
++        shared_views[shared_view_count].hwnd = hwnd;
++        shared_views[shared_view_count].view = view;
+         shared_views[shared_view_count].refs = 1;
+-        shared_views[shared_view_count].shown = FALSE;
+         shared_view_count++;
+         ret = TRUE;
+     }
+@@ -1576,7 +1594,11 @@
+     {
+         if (shared_views[i].view != view) continue;
+         if (--shared_views[i].refs > 0) last = FALSE;
+-        else shared_views[i] = shared_views[--shared_view_count];
++        else
++        {
++            if (shared_views[i].dead && !shared_views[i].covered) dead_view_count--;
++            shared_views[i] = shared_views[--shared_view_count];
++        }
+         break;
+     }
+     pthread_mutex_unlock(&shared_view_mutex);
+@@ -1609,6 +1631,172 @@
+     pthread_mutex_unlock(&shared_view_mutex);
+ }
+ 
++/***********************************************************************
++ *              Dead OpenGL views
++ *
++ * A window keeps its OpenGL view for as long as one of its OpenGL surfaces lives, and a
++ * surface lives as long as its device context, which for a cache DC is long after the
++ * program released it. The view keeps the last frame presented to it, in front of the
++ * window's own pixels. That is right while the program draws the window with OpenGL. But
++ * a program can stop: WPF makes a Direct3D device on a page's own window, presents one
++ * frame, releases the whole device and from then on draws the page in software, with
++ * GDI. On Windows the window then shows what GDI draws. Here the view stayed in front
++ * with that one frame, black if it came before the page had content, an old picture
++ * otherwise: Altium Designer's Properties panel, frozen for the rest of the session.
++ *
++ * So a view is dead when the OpenGL context that presented to it last has been destroyed.
++ * A dead view stays on screen, showing its last frame, until GDI draws a good part of its
++ * area (the test of macdrv_lingering_flush()); then it is hidden, and stays hidden through
++ * window updates, until a context presents to it again. A context that goes on to draw
++ * another window does not make a view dead: wined3d has one context for all the windows
++ * of a device.
++ */
++
++/* called with shared_view_mutex held */
++static int shared_view_find(macdrv_view view)
++{
++    int i;
++    for (i = 0; i < shared_view_count; i++) if (shared_views[i].view == view) return i;
++    return -1;
++}
++
++/* whether GDI has taken the view's window over */
++static BOOL view_is_covered(macdrv_view view)
++{
++    BOOL ret = FALSE;
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if ((i = shared_view_find(view)) >= 0) ret = shared_views[i].covered;
++    pthread_mutex_unlock(&shared_view_mutex);
++    return ret;
++}
++
++/* where the view is, for macdrv_lingering_flush() */
++static void view_set_place(macdrv_view view, macdrv_window window, const RECT *rect)
++{
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if ((i = shared_view_find(view)) >= 0)
++    {
++        shared_views[i].window = window;
++        shared_views[i].rect = *rect;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++}
++
++/* the view has a context drawing to it; returns whether it was hidden as covered */
++static BOOL view_set_presenter(macdrv_view view, void *context)
++{
++    BOOL was_covered = FALSE;
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if ((i = shared_view_find(view)) >= 0)
++    {
++        shared_views[i].presenter = context;
++        if (shared_views[i].dead && !shared_views[i].covered) dead_view_count--;
++        was_covered = shared_views[i].covered;
++        shared_views[i].dead = shared_views[i].covered = FALSE;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return was_covered;
++}
++
++/***********************************************************************
++ *              macdrv_client_surface_presented_by
++ *
++ * An OpenGL context presented a frame to the surface's view.
++ */
++void macdrv_client_surface_presented_by(struct macdrv_client_surface *surface, void *context)
++{
++    if (surface->shares_view) view_set_presenter(surface->cocoa_view, context);
++}
++
++/***********************************************************************
++ *              macdrv_client_surface_revive
++ *
++ * An OpenGL context is made current on the surface's view. If the view was hidden as
++ * covered it is shown now, before the context draws: a context cannot draw to a hidden
++ * view, and a program that presents once (or WPF, which draws only what changed) would
++ * lose the frame. Should this context go without presenting, the view is dead again.
++ */
++void macdrv_client_surface_revive(struct macdrv_client_surface *surface, void *context)
++{
++    BOOL visible;
++
++    if (!surface->shares_view || !view_is_covered(surface->cocoa_view)) return;
++    if (!view_set_presenter(surface->cocoa_view, context)) return;
++    if (!macdrv_client_surface_is_shown(surface)) return;
++    visible = window_shown_or_paused(surface->client.hwnd);
++    TRACE("view %p is drawn to again, %s\n", surface->cocoa_view, visible ? "shown" : "hidden");
++    set_surface_view_shown(surface, visible);
++    macdrv_set_view_hidden(surface->cocoa_view, !visible);
++}
++
++/***********************************************************************
++ *              macdrv_opengl_context_destroyed
++ *
++ * The views this context presented to last have nothing drawing to them now.
++ */
++void macdrv_opengl_context_destroyed(void *context)
++{
++    int i;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count; i++)
++    {
++        if (shared_views[i].presenter != context) continue;
++        shared_views[i].presenter = NULL;
++        if (!shared_views[i].dead)
++        {
++            TRACE("view %p of hwnd %p is dead\n", shared_views[i].view, shared_views[i].hwnd);
++            shared_views[i].dead = TRUE;
++            dead_view_count++;
++        }
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++}
++
++/* The part of macdrv_lingering_flush() for dead views. */
++static void dead_views_flush(macdrv_window window, const RECT *surface_rect, const RECT *dirty,
++                             const BITMAPINFO *info, const void *bits)
++{
++    macdrv_view ended[16];
++    int i, count = 0, width = info->bmiHeader.biWidth, height = abs(info->bmiHeader.biHeight);
++    int stride = info->bmiHeader.biSizeImage / max(height, 1);
++
++    pthread_mutex_lock(&shared_view_mutex);
++    for (i = 0; i < shared_view_count && count < ARRAY_SIZE(ended); i++)
++    {
++        RECT r = shared_views[i].rect, bitmap = { 0, 0, width, height }, touched;
++        unsigned int total = 0, drawn = 0;
++        int x, y;
++
++        if (!shared_views[i].dead || shared_views[i].covered || shared_views[i].window != window) continue;
++        OffsetRect(&r, -surface_rect->left, -surface_rect->top);
++        if (!intersect_rect(&r, &r, &bitmap) || !intersect_rect(&touched, &r, dirty)) continue;
++        for (y = r.top; y < r.bottom; y += 8)
++        {
++            int row = info->bmiHeader.biHeight < 0 ? y : height - 1 - y;
++            const UINT *p = (const UINT *)((const char *)bits + (size_t)row * stride);
++            for (x = r.left; x < r.right; x += 8, total++)
++                if (p[x] & 0x00fcfcfc) drawn++;
++        }
++        if (drawn * 10 < total * 3) continue;   /* under 30% */
++        shared_views[i].covered = TRUE;
++        dead_view_count--;
++        ended[count++] = shared_views[i].view;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    for (i = 0; i < count; i++)
++    {
++        TRACE("dead view %p: GDI drew over it\n", ended[i]);
++        macdrv_set_view_hidden(ended[i], TRUE);
++    }
++}
++
+ static void macdrv_client_surface_detach(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+@@ -1638,7 +1826,7 @@
+             release_win_data(data);
+         }
+ 
+-        if (was_current && surface_view_shown(surface))
++        if (was_current && surface_view_shown(surface) && !view_is_covered(surface->cocoa_view))
+         {
+             /* the swap chain went with its window still shown (a document closed, or one
+              * that re-creates its swap chain): keep its last frame like a hidden one */
+@@ -1773,9 +1961,16 @@
+          * picture on screen, and so must its view stay. Hiding it and showing it again when
+          * drawing resumed lost what the program drew meanwhile, and a program that had
+          * finished drawing by then (WPF) left the view empty. */
++        BOOL covered = view_is_covered(surface->cocoa_view);   /* see "Dead OpenGL views" */
++
+         visible = window_shown_or_paused(hwnd);
+-        TRACE("hwnd %p view %p %s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden");
+-        if (visible)
++        TRACE("hwnd %p view %p %s%s\n", hwnd, surface->cocoa_view, visible ? "shown" : "hidden", covered ? ", covered" : "");
++        if (covered)
++        {
++            linger_cancel(surface->cocoa_view);
++            macdrv_set_view_hidden(surface->cocoa_view, TRUE);
++        }
++        else if (visible)
+         {
+             linger_cancel(surface->cocoa_view);
+             macdrv_set_view_hidden(surface->cocoa_view, FALSE);
+@@ -1795,6 +1990,8 @@
+     /* a lingering view keeps its place and its last clipping (a hidden window's is empty) */
+     if (is_lingering(surface->cocoa_view)) return;
+ 
++    if (surface->shares_view) view_set_place(surface->cocoa_view, window, &rect);
++
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(rect));
+     /* This also brings the view in front of the window's other views. A paused window's

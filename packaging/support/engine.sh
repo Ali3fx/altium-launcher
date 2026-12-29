@@ -91,8 +91,11 @@ shortcut_settings() {   # mac|windows
 #   OpenGL views are see-through where nothing was drawn, as on Windows (patches 35, 36).
 #   No Wine crash dialog: the launcher shows a Mac alert with the log instead.
 #   Segoe UI, the Windows interface font, is not on a Mac. The grid of the Constraint Manager
-#   uses it without checking that it exists and throws a NullReferenceException; Arial, which
-#   every Mac has, stands in. Wine ignores the replacement where the real font is installed.
+#   uses it without checking that it exists and throws a NullReferenceException, so a font
+#   that comes with macOS stands in: Microsoft Sans Serif, or Arial on a Mac without it (the
+#   value is a list, Wine takes the first font it has; in the file below it is spelled out as
+#   bytes: "Microsoft Sans Serif", "Arial"). Wine ignores the replacement where the
+#   real font is installed.
 #   Raise CONFIG_VERSION in common.sh when this changes, so existing environments get it.
 apply_settings() {
   reg_import 'REGEDIT4
@@ -113,7 +116,7 @@ apply_settings() {
 "ShowCrashDialog"=dword:00000000
 
 [HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]
-"Segoe UI"="Arial"
+"Segoe UI"=hex(7):4d,69,63,72,6f,73,6f,66,74,20,53,61,6e,73,20,53,65,72,69,66,00,41,72,69,61,6c,00,00
 ' || return 1
   # DXMT (Direct3D 11 on Metal): Wine only finds winemetal.dll inside the environment.
   /bin/cp "$WINEROOT/lib/wine/x86_64-windows/winemetal.dll" "$WINEPREFIX/drive_c/windows/system32/" || return 1

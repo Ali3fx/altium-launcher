@@ -2320,3 +2320,246 @@ the app; the self-test looks for new ones. (`__ulock_wait2` is weak on purpose, 
 
 The failed attempt left a `system.reg`, so the next one skipped creating the environment.
 `prefix_state` now also wants `kernel32.dll` in `system32`.
+
+
+## The Properties panel freezes or stays black since 1.2.2 (29 Dec, after 1.2.3; a dead OpenGL view, patch 55)
+
+**In short.** WPF gives the Properties page one Direct3D frame, releases its device and
+draws the page in software from then on. Our Mac driver kept the OpenGL view with that one
+frame in front of the page. Patch 55 hides such a view once GDI draws over it. The fault is
+the driver's and older than 1.2.2; the Segoe UI stand-in of 1.2.2 only makes WPF produce
+that hardware frame for this panel. With the patched `winemac.so` in the user's 1.2.3 app
+and "Segoe UI" = "Microsoft Sans Serif" the panel follows the selection (the user, 29 Dec
+about 18:10, one session). What follows is the way there, in the order it was found; the
+font reading at the start is superseded.
+
+**Reported** with 1.2.3 (environment at config 3, Altium 26.12.2, two 4608 × 2592 displays): the
+Properties panel shows an old picture in its top-left part, black to the right and below, and
+does not follow the selection; pinned or unpinned alike. Also once, at exit: "Access violation
+... in module 'WorkspaceManager.DLL'. Read of address 0" (not looked into; one occurrence).
+
+**What was on screen**, read-only in the running Altium (`probes/panel_tree.c`, the new
+`probes/dpi_probe.c`, a picture of the window by number): the WPF window of the Properties
+page was 1000 × 2049 and visible; the picture in it was 696 × 1741, drawn at the normal 2×
+scale, the rest black. An earlier screenshot of the same fault had 620 × 1741 in an 885 × 2049
+panel. So the page is stuck on a frame from early in the session (an earlier size), and no
+later frame reaches the screen. Display scaling is not involved: system, monitor (effective,
+angular, raw) and window values are all 192. The drawing modules of 1.2.3 are those of 1.2.1
+(same patches); a 3 s `sample` showed Altium's two wined3d command threads idle, not hung.
+
+**First reading (superseded, see "In short"): the stand-in, by one A/B.** The only setting 1.2.2 added is
+`HKCU\Software\Wine\Fonts\Replacements`, "Segoe UI" = "Arial" (pull request 2, for the
+Constraint Manager, section above). With the value deleted and Altium started again the
+panel followed the selection (the user's report). Not repeated, and not tried again with
+Arial put back.
+
+**Why is not known.** Tried outside Altium, all without the fault:
+- .NET Framework 4.8 Windows Forms with an `ElementHost` whose font is Segoe UI (the host
+  hands its font family to WPF): with Arial the WPF text uses Arial.ttf and Arial Bold.ttf,
+  layout and resize go on, no exception.
+- .NET 10 WPF (`probes/wpf/fontnet.cs`: Segoe UI, Semibold, Light and Symbol text that changes
+  every 0.7 s, one resize): without a stand-in WPF has no glyph typeface for Segoe UI and
+  falls back; with Arial or Microsoft Sans Serif it has one; layout and frames go on in all
+  three. This ran with software drawing only (tier 0); the GPU run did not come about (the
+  test window was not found for the picture, and the stand-in was not picked up while an
+  earlier instance was still alive).
+- Font measurements do not explain it either: plain GDI already gave Arial for Segoe UI
+  without the stand-in; GDI+ gave Microsoft Sans Serif and now gives Arial (9 pt at 192 dpi:
+  14 × 29 against 14 × 27).
+
+**Microsoft Sans Serif: one good session, one black one.** With "Segoe UI" =
+"Microsoft Sans Serif" in the user's environment and Altium started again, the Properties
+panel followed the selection and the Constraint Manager opened (the user's report, one
+session, 16:28). In the working tree `apply_settings` writes that and `CONFIG_VERSION` is
+4; **not committed, and not to be released on this evidence**:
+
+A wider check at 16:43, same value, Altium started by `open -a "Altium Designer.app"` with
+a sample schematic (it also reopened the last workspace), two displays: the Properties
+panel of a schematic was **black over its whole WPF area** (1000x2047; the 25 px WinForms
+strip under it read "Nothing selected") from the start. It stayed black after a switch to
+the board and back and after `redraw_window.exe` on the WPF window. On the board the
+panel, another WPF window (1000x2073), was drawn completely. The Mac side had the view for
+the schematic's panel in place: not hidden, the right frame (500x1023.5 points), an OpenGL
+layer. So the pictures do not reach a view that is there, with this font too. Whether this
+is the frozen early picture again (frozen before anything was drawn) or the older black
+panel is not known.
+
+Tally: Arial frozen in 2 sessions of 2; no stand-in fine in 1 of 1; Microsoft Sans Serif
+fine in 1, black in 1. That does not show the font to be the cause; it may only move the
+timing. `GL_INVALID_FRAMEBUFFER_OPERATION from glClear` (context_gl.c, the clear of a new
+drawable) is in 8 of the 10 session logs since 28 Dec, the good 16:03 session among them
+(3 times), so it does not tell good from bad either.
+
+*Checked for the source change itself:* a throwaway environment made by the 1.2.3 engine
+(config 3, Arial) reads "unconfigured" to the changed engine; `prefix` leaves it at config
+4 with the new value and the scaling as it was; `ui_font_probe.exe` finds Segoe UI; the
+self-test with `--windows` on an app rebuilt from the tree passes (33 checks). `$B/app` is
+that rebuilt app now, not the released 1.2.3 (engine.sh and common.sh differ).
+
+**Logged start (16:54, `WINE_MAC_GL_LOG=1` through `launch.env` in the data folder,
+removed again after the start; same stand-in; one display, 1728 points wide).** Black
+again on the sample schematic, so three starts by `open -a` with a file are black in three.
+All the driver has to say about the panel's view and its context, in order:
+
+    context C: from view 0x0 to view V
+    view V: context C waits, the view is not on screen
+    err:d3d: GL_INVALID_FRAMEBUFFER_OPERATION from glClear      (no drawable yet; harmless)
+    context C: view V can be drawn to now
+    context C: new surface for view V, size 696x1740, was 0x0
+    context C: frame for view V
+    view V shown
+    view V moved from {{1222.5, 49.5}, {348, 870}} to {{1222.5, 49.5}, {500, 863.5}}
+
+and then nothing for C, ever. 696x1740 is the size of the picture the user's frozen panel
+showed, so black and "frozen early picture" are one fault: **the panel gets exactly one
+Direct3D frame, at its first size, and none after its first resize.** The first frame is
+black when it comes before the page has content.
+
+In the same session, read from the log only (the screen had locked, no pictures): the
+Components tab gives `view V hidden` and no view or context for the Components page at
+all; back to Properties gives `view V shown`; the dock 200 px wider and back gives four
+`moved` lines; a selection on the sheet gives nothing. Not one `frame`, `new surface` or
+`from view` line. `macdrv_flush_opengl_context` logs every flush and
+`macdrv_make_context_current` every change of view, so wined3d does not call
+`wglSwapBuffers` for this panel again and does not take the context to another window.
+The driver's view is in place and simply receives nothing.
+
+What that left, not yet told apart (the next start settled it: 1):
+1. WPF dropped hardware drawing for the window at the resize and draws it (and the
+   Components page, first shown later) in software, into the window under the OpenGL view,
+   which keeps the one frame it got. The context was made directly on the panel's view
+   (`from view 0x0`), so the device was created with the panel's window as its window, the
+   late-device start described under patch 53.
+2. The wined3d context is on the spare DC and stays there (patch 53, `lost_dc`):
+   `swapchain_gl_present` then presents with `swapchain_blit_gdi`, no `wglSwapBuffers`.
+   A cached DC handle that the new swap chain gets back with the same value as the one
+   that failed would keep it there. Against it: the Components page then should have
+   taken the context to its window (`from view`), and did not.
+Ruled out: a device marked lost when Altium is not in front (`device_parent_activate`):
+`wined3d_device_acquire_focus_window` is only called for fullscreen devices.
+
+The font fits either way as timing: with a Segoe UI stand-in the page's first hardware
+frame comes before the dock gives the panel its final size.
+
+**Start with the Direct3D 9 calls logged (17:23; `+d3d9,warn+d3d,fixme+d3d` in the data
+folder's `winedebug` file plus the driver log; both files removed after the start).** The
+panel looked drawn at first sight (no black), but the picture is its one frame, 1006x252
+pixels, stretched over the 1000x1727 view: letters seven times as tall as wide. So this
+start was bad too, and the cause is settled:
+
+1. WPF (thread 0140) calls `CreateDeviceEx` with the Properties page's own window as focus
+   window (flags 0x456), makes two additional swap chains, draws one frame and presents it
+   (`d3d9_swapchain_Present`, 1006x252, window override = the page). Then `BeginScene`, an
+   event query issued, and at once everything is released: both swap chains, the textures,
+   the shaders, and the device itself (refcount 0). No Direct3D 9 call follows for the
+   rest of the session, also not after a selection: WPF draws in software from then on,
+   with GDI, into the window. Candidate 1 above; candidate 2 (patch 53) is out.
+2. The window keeps its OpenGL view. The view's surfaces belong to the device contexts
+   that were given a pixel format, and a released cache DC keeps its surface, so nothing
+   tells the driver that the view is dead; `clearDrawableLeavingSurfaceOnScreen` leaves the
+   last frame in it on purpose. The view covers the window: the user sees that one frame
+   (black if it came before the page had content, otherwise an old picture; at its old
+   size with black around, or stretched), and nothing WPF draws afterwards.
+
+This is a driver fault of ours and older than 1.2.2: any window that Direct3D drew to once
+and GDI draws to afterwards is covered by its dead view. A Segoe UI stand-in only makes
+WPF produce that one hardware frame for this panel (three starts of three with the driver
+log, both fonts); without one, WPF apparently does not get that far before it drops the
+device, and no view is made. The three starts today were all with a stand-in; a logged
+start without one has not been done.
+
+Why WPF drops the device after one frame is not known. One oddity before the frame:
+`d3d9_surface_GetDC` on the first swap chain's back buffer is followed by wined3d's
+"Operation requires 0x2 access, but texture only has 0xd" (a failed load to system
+memory). It costs speed (software WPF), not correctness, and is left for later.
+
+**Patch 55** (`dlls/winemac.drv/window.c`, `opengl.c`, `macdrv.h`; section "Dead OpenGL
+views" in window.c). The table of shared views (one view per window for all its OpenGL
+surfaces, patch 49) also holds, per view: the context that presented to it last
+(`macdrv_surface_swap` → `macdrv_client_surface_presented_by`), whether that context has
+been destroyed since (`macdrv_context_destroy` → `macdrv_opengl_context_destroyed`: the
+view is *dead*), and where the view is. `macdrv_lingering_flush`, which sees every flush
+of a window surface, hides a dead view once 30 % of its area is not black (the test the
+lingering views use) and marks it *covered*. `macdrv_client_surface_update` keeps a
+covered view hidden, and neither paints black under it nor lets it linger when its window
+goes. The next present to the view by any context clears both marks and shows it. A
+context that goes on to another window leaves the first view alone: wined3d has one
+context for all the windows of a device, and only its destruction makes them dead.
+
+`probes/d3d9_dead_view_probe.c` with `env/dead_view_test.sh` (pictures of the probe's
+window; cases `gdi`, `dead`, `resized` as WPF does it, `moved`, `alive`, `again`).
+
+A context that is made current on a covered view shows it first
+(`make_context_current` → `macdrv_client_surface_revive`): a context cannot draw to a
+hidden view, so the first frame of a new device would be lost, and a program that draws
+only what changed (WPF) would never send another. Found by the test's case `again`, which
+stayed on the old frame with the first version of the patch.
+
+*Checked (29 Dec, 17:40 to 17:55, display kept awake), new `winemac.so` in `$B/app`:*
+- `env/dead_view_test.sh`: old driver `dead`, `moved` red (the dead frame), `gdi` and
+  `resized` green; new driver all six right (`gdi`, `dead`, `resized`, `moved` green,
+  `alive` red, `again` blue), each 100 % of the panel's area.
+- `env/panel_stale_test.sh`: 15 cases, surface and screen 100 % green.
+- `env/wpf_panels_test.sh`: 26 of 26 ok. `env/d3d9_lost_window_test.sh`: LOST WINDOW OK.
+- `env/glitch_test.sh`, `env/tab_flash_test.sh`: no black or foreign frame in the sequence.
+- `packaging/selftest.sh --windows`: all checks passed, 33 ok.
+- The patch file applied to the sources of before (`$B/pre57`) gives the built sources.
+
+*In Altium:* the new driver went into the user's app at 18:00 (the released one is in
+`$B/user-backup-winemac-1.2.3-20261229`); after a restart the user reports that the panel
+works. One session, with Microsoft Sans Serif as the stand-in; not tried with Arial, the
+value 1.2.3 writes. *Not checked:* a start without
+any stand-in for Segoe UI; `edge_resize_test.sh`, `fork_flush_test.sh` (not run). The old
+`winemac.so` is in `$B/pre57/app-backup`.
+
+**The stand-in after the fix: Microsoft Sans Serif, else Arial (config 4).** With the
+driver fixed the stand-in's font does not matter for the panel. The user chose Microsoft
+Sans Serif, the one the fix was tried with in Altium ("felt the smoothest", an impression,
+not measured). `apply_settings` writes the value as a list (`REG_MULTI_SZ`, in the REGEDIT4
+file as `hex(7):` with plain bytes, not UTF-16): Wine takes the first font of the list it
+has (`load_gdi_font_replacements`), so a Mac without Microsoft Sans Serif gets Arial as
+before. Apple lists the font for macOS 15; seen on disk only on macOS 27. In a throwaway
+environment with `ui_font_probe.exe` (height 1.132 em is Microsoft Sans Serif, 1.117 Arial):
+as 1.2.3 left it (config 3, Arial) 1.117; after `prefix` with the changed engine config 4,
+the list, 1.132; with the list ("No Such Font", "Arial") 1.117; with no value "not found".
+The user's environment has the plain string "Microsoft Sans Serif" (set by hand, marker
+still config 3) until a launcher with config 4 runs there.
+
+**Check in Altium before the release (29 Dec 19:52, my start with `WINE_MAC_GL_LOG=1` for
+that start, the sample schematic, two displays; patched driver, "Segoe UI" = "Microsoft
+Sans Serif").** Posted clicks, pictures of Altium's window by number, the panel's WPF area
+measured (share of pure black, a digest of its pixels):
+- Schematic, Properties panel 1121 x 2047: 0 % black from the start (Document Options).
+  A click on U1 gives the component's properties, on empty sheet Document Options again
+  (same digest as at the start), on L1 a third picture.
+- Components tab and back: both drawn, Properties with the digest of the start.
+- Dock 200 px wider, then 200 px narrower than at the start, then back: 0 % black at each
+  width, the selection changes the panel at each, and back at the first width the digests
+  are those of the start.
+- Sample board: its panel (another WPF window, drawn with Direct3D throughout: 49 frames)
+  shows the board's properties, a click on a pad that pad's, empty space the board's again.
+  A click on a dimension selected nothing (the status line said so); not followed up.
+- Document tabs: schematic, Home page (the dock shows Components there), board, schematic:
+  0 % black each time, selection followed afterwards.
+- The log: the schematic panel's view gets its one frame (696x1740), `shown`, `moved`,
+  then `hidden` and nothing more: the dead view is put away, the page is GDI's from there.
+  The board panel's view is hidden and shown with its tab, as before.
+Not done in this check: the Constraint Manager, a second display arrangement, pinning and
+unpinning the panel, a long session.
+
+**For a release:** `make_app.sh` takes Wine from `$B/dist`, not from the build tree: the
+patched `winemac.so` is in `$B/dist/lib/wine/x86_64-unix` now (same file as in the user's
+app; references and minimum macOS 15.0 as the released one). `$B/app` rebuilt from the
+tree with it; self-test with `--windows`: all checks passed.
+
+*How the check ended, and a trap.* To read the Mac view tree I attached `lldb` to X2.EXE
+(`expr` of `_subtreeDescription` over all windows). Under Rosetta that held Altium for
+about 90 s. In the same two minutes the self-test's windows took the focus and the
+external display went away (a burst of `display_mode_changed` errors; the main window
+came back 1728 points wide). Altium then showed an error dialog and was closed and
+started again from the launcher, not by me. Which of the three did it is not known. Do
+not attach a debugger to the user's Altium; ask for a logged start instead.
+
+A trap met on the way: `AppDomain.FirstChanceException` with a handler that reads
+`Exception.StackTrace` ends a .NET Framework 4.8 program under Wine with "internal error in
+the .NET Runtime ... 80131506". Log the type and message only.
