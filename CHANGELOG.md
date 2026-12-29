@@ -4,6 +4,8 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-29
+
 ### Fixed
 
 - The Properties panel staying black or frozen on an old picture (since 1.2.2).
@@ -11,6 +13,11 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 ### Changed
 
 - Microsoft Sans Serif stands in for Segoe UI (Arial where a Mac lacks it).
+
+### Updating
+
+From 1.2.x: **Altium Launcher › Check for Updates…**. From 1.1.x: quit Altium, download the
+DMG and replace the app in Applications once.
 
 ## [1.2.3] - 2026-12-28
 
