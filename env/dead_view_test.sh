@@ -7,8 +7,9 @@
 # Needs Screen Recording permission for the terminal and an unlocked screen; the pictures
 # are temporary. Prints one line per case, the panel's area by colour, and PASS or FAIL:
 #   gdi, dead, resized, moved   green (GDI's picture)
+#   shared                      green (the device lives on for another window)
 #   alive                       red   (the device lives: its frame stays)
-#   again                       blue  (a new device's frame shows)
+#   again, late, redrawn        blue  (a new frame shows, or stays)
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; proj="$here/.."
 B="${ALTIUM_LAUNCHER_BUILD:-/Users/Shared/altium-launcher-build}"
@@ -60,7 +61,7 @@ for y in range(60 + 6, 460 - 6, 6):
         elif r < 25 and g < 25 and b < 25: c['black'] += 1
         elif r > 220 and g < 60 and b > 220: c['magenta'] += 1
         else: c['other'] += 1
-want = dict(alive='red', again='blue').get(name, 'green')
+want = dict(alive='red', again='blue', late='blue', redrawn='blue').get(name, 'green')
 ok = c[want] * 100 >= n * 98
 print('SCREEN %-8s %s  %s' % (name, ' '.join('%s=%d%%' % (k, v * 100 // n) for k, v in c.items() if v), 'PASS' if ok else 'FAIL (want %s)' % want))
 sys.exit(0 if ok else 1)

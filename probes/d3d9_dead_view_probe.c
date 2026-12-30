@@ -12,6 +12,12 @@
  *     moved    the context was last used on another window when the device is released
  *     alive    one red frame, the device kept: GDI painting does not take the panel over
  *     again    after "dead": a new device presents a blue frame, which must show
+ *     shared   the device lives on for another window (a board's panel, when a board was
+ *              opened before the schematic): the panel gets its frame at one size, on
+ *              screen, is made larger, its swap chain alone is released, and GDI paints
+ *     late     after "shared": a blue frame at the new size after all, which must show
+ *     redrawn  the panel is made larger and drawn again at that size, in blue, with the
+ *              device kept: GDI painting does not take the panel over
  *
  * Prints "SHOT <case>" when a case is ready to be photographed and leaves the window alone
  * for a second (env/dead_view_test.sh takes the pictures), then "done".
@@ -210,6 +216,50 @@ int main(int argc, char **argv)
         pump(200);
         if (d3d_frame(&d, panel, 400, 400, 0xffd00000)) pump(400);
         gdi_paint(panel); shot("alive");
+        d3d_release(&d);
+        DestroyWindow(panel); pump(300);
+    }
+    if (wanted(argc, argv, "shared") || wanted(argc, argv, "late"))
+    {
+        struct d3d d2 = {0};
+        panel = NEW_PANEL(WS_VISIBLE, 300, 100);
+        other = CreateWindowExA(0, "deadview_panel", "other", WS_CHILD | WS_VISIBLE, 560, 60, 300, 300, top, NULL, inst, NULL);
+        pump(200);
+        if (d3d_frame(&d, other, 300, 300, 0xffd00000))
+        {
+            d2.dev = d.dev;     /* the same device, a swap chain of its own for the panel */
+            if (d3d_frame(&d2, panel, 300, 100, 0xffd00000)) pump(300);
+            SetWindowPos(panel, 0, 0, 0, 400, 400, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if (d2.chain) IDirect3DSwapChain9_Release(d2.chain);
+            d2.chain = NULL;
+            d3d_frame(&d, other, 300, 300, 0xffd00000);     /* the device goes on drawing the other window */
+            pump(100);
+            gdi_paint(panel);
+            pump(900);          /* a page that does not change is not painted again */
+            shot("shared");
+            if (wanted(argc, argv, "late"))
+            {
+                if (d3d_frame(&d2, panel, 400, 400, 0xff0000d0)) pump(400);
+                shot("late");
+                if (d2.chain) IDirect3DSwapChain9_Release(d2.chain);
+            }
+        }
+        d3d_release(&d);
+        DestroyWindow(other); DestroyWindow(panel); pump(300);
+    }
+    if (wanted(argc, argv, "redrawn"))
+    {
+        panel = NEW_PANEL(WS_VISIBLE, 300, 100);
+        pump(200);
+        if (d3d_frame(&d, panel, 300, 100, 0xffd00000)) pump(300);
+        SetWindowPos(panel, 0, 0, 0, 400, 400, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        pump(200);
+        if (d.chain) IDirect3DSwapChain9_Release(d.chain);
+        d.chain = NULL;
+        d3d_frame(&d, panel, 400, 400, 0xff0000d0);
+        gdi_paint(panel);
+        pump(900);
+        shot("redrawn");
         d3d_release(&d);
         DestroyWindow(panel); pump(300);
     }

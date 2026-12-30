@@ -4,7 +4,7 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
-## [1.2.4] - 2026-12-29
+## [1.2.4] - 2026-12-30
 
 ### Fixed
 
@@ -13,6 +13,7 @@ All notable changes to Altium Launcher. Versions follow [Semantic Versioning](ht
 ### Changed
 
 - Microsoft Sans Serif stands in for Segoe UI (Arial where a Mac lacks it).
+- Pinning and unpinning panels is faster.
 
 ### Updating
 

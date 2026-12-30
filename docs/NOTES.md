@@ -2322,6 +2322,208 @@ The failed attempt left a `system.reg`, so the next one skipped creating the env
 `prefix_state` now also wants `kernel32.dll` in `system32`.
 
 
+## Every hooked message cost six requests to the server (29 Dec night; patch 58)
+
+**In short.** Calling a window hook took three round trips to the Wine server, and a
+program that keeps `WH_CALLWNDPROC`, `WH_CALLWNDPROCRET` and `WH_GETMESSAGE` hooks (Delphi
+and .NET toolkits do; Altium does) paid them for every message. A `SendMessage` inside
+one thread: 0.1 us without hooks, 57 us with one hook of each kind. Patch 58 has the
+thread keep its hook chains: 0.6 us. Found with `sample` during a pin and unpin in Altium
+(section below): over half of the busy time of an unpin was in these requests.
+
+**In Altium** (the user's, their go-ahead; the 35 rebuilt files installed, start with
+`WINE_WINPOS_LOG=1`, same clicks and `tree_watch` as for patch 57):
+
+| window tree changing for | 29 Dec afternoon | patch 57 | patches 57 + 58 |
+|---|---|---|---|
+| unpin, warm | about 340 ms | 279, 289 ms | 212, 218 ms |
+| pin, warm | about 470 ms | 368, 372 ms | 279, 292 ms |
+| first unpin of a session | | about 950 ms | about 800 ms |
+| first pin | | 769 ms | 592 ms |
+
+(The afternoon column is another session and panel width.) A `sample` around an unpin and
+a pin shows no hook requests any more; what is left of the main thread's busy time is
+Windows code (Altium, .NET, Wine's PE side: about two thirds) and GDI drawing (about
+15 % of an unpin). The log had no protocol or hook errors.
+
+**How it was.** win32u `call_message_hooks`: `start_hook_chain` (first hook, and the
+server counts the chain as in use so that a hook removed meanwhile is only marked),
+the hook procedure's `CallNextHookEx` > `get_hook_info` with `get_next` (usual answer:
+none), then `finish_hook_chain`. Only `is_hooked()` was answered from shared memory
+(`hooks_count` of the queue).
+
+**Patch 58** (`0058-win32u-server-keep-hook-chains-in-the-thread-that-calls-them.patch`).
+- Server: `queue_shm_t` gets `hooks_serial[NB_HOOKS]`, raised in `add_queue_hook_count`,
+  through which every hook that starts or stops running in a thread passes (its own, one
+  set for it by another thread, global ones, a change of desktop). The shared data grew,
+  so `make_requests` raised the protocol version (1809 to 1810): an old server and a new
+  client refuse each other instead of misreading it.
+- win32u/hook.c: per thread (`user_thread_info.hook_data`, freed in `thread_detach`) one
+  `struct hook_chain` per hook kind: the hooks in calling order, read with the same three
+  requests, and the serial at that time. `call_message_hooks` uses it while the serial is
+  unchanged. `call_chain_hook` notes chain and place for the duration of the call (and
+  holds a reference); `NtUserCallNextHookEx` takes the next entry if the hook being called
+  (`thread_info->hook`) is the one noted. If the serial changed since the chain was read
+  it first asks the server about each following entry (`get_hook_info`, same procedure
+  still set), so a hook that removes itself or a later one behaves as before.
+- Not kept: `WH_KEYBOARD_LL`, `WH_MOUSE_LL` (run in their owner's thread) and
+  `WH_WINEVENT` (own path). `WINE_NO_HOOK_CACHE=1`: everything as before.
+- What changes in behaviour: the server no longer knows a chain is being called, so a
+  hook removed during a call is freed at once instead of at the end of the call. The
+  thread does not go back to the server's object, so nothing reads it.
+
+**Tests.** `probes/hook_test.c`: 31 cases (order, a hook that stops the chain, removes
+itself, removes the next, sets a new one, sends a message from inside, passes the call on
+twice, CallNextHookEx outside a hook, result hook, two WH_GETMESSAGE hooks rewriting a
+posted message, WH_CBT seeing and refusing a window, a one-shot WH_CBT hook, ANSI and
+Unicode hooks, a hook set and removed for us by another thread, 200 threads with hooks
+that come and go): identical output with `WINE_NO_HOOK_CACHE=1`, "HOOKS OK". Both it and
+`probes/hook_bench.c` are in `selftest.sh` now. All panel and picture tests and
+`selftest.sh --windows` pass on the build. Not covered: a global hook set by another
+process (needs a hook DLL), keyboard and mouse hooks with real input.
+
+## Window operations cost more with every Direct3D view in the window (29 Dec night; patch 57)
+
+**In short.** After every window operation (move, size, show, hide, restack, reparent)
+win32u had the driver look again at every OpenGL/Direct3D surface of the top-level window
+(`update_client_surfaces`), a dozen server calls a surface. Altium rebuilds a dock with
+hundreds of operations on plain windows, in a window with about nine such views. Patch 57
+looks only at the surfaces the operation can concern. In Altium this is worth about 40 to
+50 ms of a pin or unpin (below): a gain, not the answer.
+
+**Measured** with `probes/winpos_bench.c` (60 plain children, N views six windows deep
+with a swap chain each on one Direct3D 9Ex device; microseconds per operation on a plain
+child):
+
+| views | move | size | show/hide | reparent |
+|---|---|---|---|---|
+| 0 | 180 | 975 | 265 | 450 |
+| 8, before | 422 | 1226 | 501 | 1129 |
+| 8, patch 57 | 220 | 1018 | 308 | 563 |
+| 24, before | 930 | 1737 | 993 | 2620 |
+| 24, patch 57 | 350 | 1160 | 445 | 950 |
+
+**Patch 57** (`0057-win32u-update-only-the-client-surfaces-a-window-change-concerns.patch`,
+win32u/window.c). `apply_window_pos` passes what changed (`struct window_change`: the
+window, its old and new rectangle on screen; both empty if it was and stays hidden) and
+`window_change_concerns` keeps a surface when its window is the changed one or inside it,
+or when its rectangle meets the old or the new one. Everything else is as before: a change
+of the top-level window itself, a parent with `WS_EX_LAYOUTRTL` and `hide_paused_window`
+look at all surfaces. What is left per surface is the test itself (about 7 us).
+`WINE_UPDATE_ALL_CLIENT_SURFACES=1` brings the old behaviour back, for comparing.
+`WINE_WINPOS_LOG=1` prints one line per burst of window operations (ended by 300 ms
+without one): count, first to last, time inside them, time on client surfaces, surfaces
+looked at and left out. No names or text in it.
+
+**Tests.** `env/view_clip_test.sh` (new, `probes/view_clip_probe.c`): a view drawn once
+with a sibling panel shown, hidden, slid, grown, restacked and moved while hidden over it,
+an ancestor hidden, moved and reparented: 17 of 17 pictures right, the same as with
+`WINE_UPDATE_ALL_CLIENT_SURFACES=1`. `dead_view_test.sh` 9 of 9, `panel_stale_test.sh`,
+`wpf_panels_test.sh`, `d3d9_lost_window_test.sh`, `glitch_test.sh`, `tab_flash_test.sh`
+(eight runs; one more showed BLACK for the last second, which is the recorder outliving
+the probe's window: it starts exactly when the probe exits), `selftest.sh --windows` all
+passed.
+
+**In Altium** (the user's, their go-ahead; patch 57 installed, start with
+`WINE_WINPOS_LOG=1`, sample board then sample schematic, clicks posted, `tree_watch`):
+- A warm unpin is one burst of 350 to 440 window operations; the window tree changes for
+  280 to 290 ms (about 340 ms earlier the same day, other panel width). A pin: 370 ms
+  (about 470 before). The first unpin of a session takes about 950 ms.
+- The operations themselves take 46 to 72 ms of a burst, 14 to 17 ms of that on client
+  surfaces: 440 to 640 looked at, 750 to 1830 left out, about 27 us each, so the patch
+  saves 20 to 50 ms a burst. Window operations are not where the time goes.
+- `sample <pid> 4 1` (read-only; about 120 samples a second with Altium's 116 threads;
+  only frames in Wine's Unix libraries have names, callers above them repeat) around a
+  click, main Windows thread, against 4 s idle:
+  - unpin and the slide that follows: of about 175 busy samples more than idle, 100 are
+    round trips to the Wine server for window hooks (`NtUserCallNextHookEx`, and
+    `call_message_hooks` under `call_window_proc`), 48 Windows code, 25 file lookups
+    (`NtQueryAttributesFile`, `NtOpenFile`).
+  - pin (344 samples, all busy): 163 Windows code, 47 hook round trips, 31 in
+    `macdrv_window_hold_area` waiting for the Mac main thread (our patch 48), 24 GDI,
+    22 `NtUserSetWindowPos`, 8 `NtUserGetDCEx`.
+  - idle, for the record: per 4 s, 31 samples in `macdrv_get_cursor_position` (waits for
+    the Mac main thread) and 26 in `WindowFromPoint`: Altium polls the pointer.
+- Next leads, not done: (1) hooks. Altium (or its toolkits) has `WH_CALLWNDPROC` style
+  hooks, and Wine asks the server three times per hook call (`start_hook_chain`,
+  `get_hook_info` in CallNextHookEx, `finish_hook_chain`), for every message sent.
+  (2) `macdrv_window_hold_area` runs on the Mac main thread synchronously.
+- The ancestry test first used `is_child()`, which stops at a window without WS_CHILD;
+  replaced by a plain walk up the parents before any fault was seen from it.
+
+## The same panel with a board opened first, and pinning (29 Dec evening; a stale OpenGL view, patch 56)
+
+**In short.** Patch 55 only caught the Properties page when WPF's Direct3D device was
+destroyed. With a board opened before the schematic the device lives on for the board's
+panel, no context is destroyed, and the schematic's panel stayed on its one early frame,
+now stretched to the panel's size. Patch 56 also treats as dead a view whose window was
+resized and that got no frame at the new size within a second. Found while looking at the
+pin and unpin glitches, which are otherwise mostly Altium's own steps (below).
+
+**How it was found.** A start with `WINE_MAC_GL_LOG=1` and `WINE_MAC_HOLD_LOG=1`, the
+sample board opened first, then the sample schematic; pin, unpin and the hover slide of the
+unpinned panel driven with `click_at.exe` and `hover_click.exe`, pictures of the window at
+about 7 a second, and `probes/tree_watch.c` (new, read-only: prints the changes of the
+main window's child tree with times).
+- The schematic panel's view got one frame at 696x1740 from the board panel's context,
+  was shown, moved to 1308x2067, and the context went back to the board's view for good.
+  No context was destroyed, so the view never counted as dead.
+- On screen the panel was that frame stretched (docked) or squeezed (574 wide in the
+  flyout), with the look of the moment it was drawn. Altium's own copy of the panel, the
+  bitmap it slides out of the window edge, showed the right picture: the window's pixels
+  were right all along, behind the view.
+- `probes/d3d9_dead_view_probe.c` case `shared` is this: a device kept by another window,
+  the panel's frame while it is on screen at 300x100, the panel made 400x400, its swap
+  chain alone released, GDI paints. Old driver: red (the stretched frame). The first
+  version of the case made the panel while hidden, as `resized` does, and passed with the
+  old driver: a frame for a hidden window never gets its view shown.
+
+**Patch 56** (`0056-winemac-hide-an-opengl-view-not-redrawn-after-a-resize.patch`,
+window.c, cocoa_window.m, macdrv_cocoa.h). The shared view table also holds the size of
+the window when the view was last presented to (`drawn_size`) and when the window got
+another size (`resized`). `STALE_VIEW_MS` (1000) later, on the Mac main thread
+(`macdrv_view_check_stale_later`), a view still waiting for a frame while on screen is
+`stale` (`macdrv_view_is_stale`): from then on `macdrv_lingering_flush` looks at it as at
+a dead view, and the timer itself looks once at the window's pixels under the view (a page
+that does not change is not painted again) and hides the view when under 70 % of them are
+black. A frame at any time clears all of it and brings the view back, as for a dead view.
+The wait starts over when a hidden view is shown. Why a second and no test of "the
+context draws another window": that test only becomes true when the other window is drawn
+again, which for a hidden board panel can be never.
+The cost if the guess is wrong: a program that is only busy for over a second after a
+resize gets the window's own pixels instead of the stretched old frame until its next
+frame. Both are wrong pictures; the frame puts it right.
+
+**Tests (new driver in `$B/app`).** `env/dead_view_test.sh`: 9 of 9 (`shared` green; new
+cases `late`, a frame after the view was hidden as stale, blue; `redrawn`, a window drawn
+again at its new size keeps its frame, blue; `alive` still red). `panel_stale_test.sh` 15
+of 15, `wpf_panels_test.sh` 26 of 26, `d3d9_lost_window_test.sh` OK, `glitch_test.sh` and
+`tab_flash_test.sh` no black or foreign frame, `selftest.sh --windows` all checks passed.
+Not checked in Altium yet.
+
+**Pin and unpin, what the pictures and the tree showed** (sample board and schematic).
+- Unpin takes Altium about 340 to 600 ms of window work: the WPF host leaves the dock and
+  comes back in a new `TViewComponent` inside a `TPopupPanel` (the flyout), the dock
+  control shrinks to the 56 px strip of side tabs, the document view is resized three
+  times, and the document's tab bar is paused (`WM_SETREDRAW`) and resumed three times.
+  On screen: the old dock's title and bottom strips stay for 0.25 to 0.4 s, the flyout's
+  content shows before its title bar.
+- Pin takes about 450 ms: the flyout is hidden at once, the dock is built 56 px wide at
+  the window edge and widened about 290 ms later. On screen: no panel for about 0.3 s.
+- The kept pictures (patches 45, 48) live longer than the layout they were taken of: the
+  dock control's (paused at the start) ended 413 to 1069 ms after it began, "drawn, never
+  still", although the dock had shrunk to 56 px by then; the tab bar's ended 240 to 390 ms
+  after its start. They show the same pixels as the window surface under them until the
+  new owners paint, so letting them go earlier gains little by itself. Not changed.
+- The slide of an unpinned panel is Altium's bitmap (`TPopupBitmapPanel`) moved in about
+  20 steps of 30 px. Sliding in, the bitmap has the title bar and an empty body: Altium
+  copies the panel from its window before the content is drawn. For a panel WPF draws
+  with Direct3D the copy cannot have the content at all (GDI cannot read an OpenGL view).
+- A posted click on a side tab does nothing; `hover_click.exe` (injected input) opens the
+  flyout only if the pointer comes from outside the tab, and a real click opens it always.
+- Ideas not tried: one kept picture of the whole window for the length of a dock rebuild;
+  letting a paused window's picture go when the window is resized to under half of it.
+
 ## The Properties panel freezes or stays black since 1.2.2 (29 Dec, after 1.2.3; a dead OpenGL view, patch 55)
 
 **In short.** WPF gives the Properties page one Direct3D frame, releases its device and
@@ -2487,7 +2689,8 @@ context that goes on to another window leaves the first view alone: wined3d has 
 context for all the windows of a device, and only its destruction makes them dead.
 
 `probes/d3d9_dead_view_probe.c` with `env/dead_view_test.sh` (pictures of the probe's
-window; cases `gdi`, `dead`, `resized` as WPF does it, `moved`, `alive`, `again`).
+window; cases `gdi`, `dead`, `resized` as WPF does it, `moved`, `alive`, `again`; `shared`,
+`late` and `redrawn` came with patch 56).
 
 A context that is made current on a covered view shows it first
 (`make_context_current` → `macdrv_client_surface_revive`): a context cannot draw to a

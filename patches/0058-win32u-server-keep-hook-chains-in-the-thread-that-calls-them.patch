@@ -1,0 +1,380 @@
+--- a/dlls/win32u/hook.c
++++ b/dlls/win32u/hook.c
+@@ -69,6 +69,216 @@
+         ret = queue_shm->hooks_count[id - WH_MINHOOK] > 0;
+ 
+     if (status) return TRUE;
++    return ret;
++}
++
++/* The hook chains of a thread, kept by the thread.
++ *
++ * Calling a hook took three requests to the server: start_hook_chain for the first hook,
++ * get_hook_info when the hook procedure calls CallNextHookEx (the usual answer: there is
++ * no other), and finish_hook_chain. A program with WH_CALLWNDPROC, WH_CALLWNDPROCRET and
++ * WH_GETMESSAGE hooks, which Delphi and .NET toolkits set and keep (Altium Designer), paid
++ * this for every message: a SendMessage inside one thread took 57 us instead of 0.1 us,
++ * and over half of the time it took to rebuild a part of Altium's window went there.
++ *
++ * Now the thread reads a chain once (with the same requests) and keeps it for as long as
++ * the server leaves hooks_serial of its queue alone, which it changes whenever a hook that
++ * runs in the thread is set or removed. A call in progress holds on to the chain it
++ * started with: CallNextHookEx goes to the next entry of that chain, and if hooks were set
++ * or removed in the meantime it asks the server whether that entry is still set, so a
++ * hook that removes itself, or the one after it, behaves as before.
++ * The low-level hooks and WH_WINEVENT, which run elsewhere, go to the server as before;
++ * WINE_NO_HOOK_CACHE=1 makes all of them do so.
++ */
++struct hook_chain_entry
++{
++    HHOOK  handle;
++    void  *proc;
++    BOOL   unicode;
++    WCHAR  module[MAX_PATH];
++};
++
++struct hook_chain
++{
++    LONG   ref;       /* held by the thread's table and by each call in progress */
++    INT    id;
++    int    serial;    /* hooks_serial when the chain was read */
++    UINT   count;
++    struct hook_chain_entry entries[1];
++};
++
++struct hook_thread_data
++{
++    struct hook_chain *chains[WH_MAXHOOK - WH_MINHOOK + 1];
++    struct hook_chain *current;   /* chain of the hook being called, if it was called from one */
++    UINT               index;     /* and the place of that hook in it */
++};
++
++static BOOL is_hook_cached( INT id )
++{
++    static int disabled = -1;
++
++    if (id < WH_MINHOOK || id > WH_MAXHOOK || id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) return FALSE;
++    if (disabled < 0) disabled = getenv( "WINE_NO_HOOK_CACHE" ) != NULL;
++    return !disabled;
++}
++
++static BOOL get_hooks_serial( INT id, int *serial )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const queue_shm_t *queue_shm;
++    UINT status;
++
++    while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
++        *serial = queue_shm->hooks_serial[id - WH_MINHOOK];
++    return !status;
++}
++
++static void release_hook_chain( struct hook_chain *chain )
++{
++    if (chain && !--chain->ref) free( chain );
++}
++
++void free_hook_thread_data(void)
++{
++    struct user_thread_info *thread_info = get_user_thread_info();
++    struct hook_thread_data *data = thread_info->hook_data;
++    UINT i;
++
++    if (!data) return;
++    thread_info->hook_data = NULL;
++    for (i = 0; i < ARRAY_SIZE(data->chains); i++) release_hook_chain( data->chains[i] );
++    free( data );
++}
++
++/* read the hooks of one kind that run in this thread, in the order they are called */
++static struct hook_chain *read_hook_chain( INT id )
++{
++    struct hook_chain *chain, *bigger;
++    int serial, serial_after;
++    UINT capacity, tries;
++
++    for (tries = 0; tries < 3; tries++)
++    {
++        struct hook_chain_entry *entry;
++        BOOL started = FALSE, ok = TRUE;
++        user_handle_t handle = 0;
++
++        if (!get_hooks_serial( id, &serial )) return NULL;
++        capacity = 4;
++        if (!(chain = malloc( offsetof( struct hook_chain, entries[capacity] )))) return NULL;
++        chain->ref = 1;
++        chain->id = id;
++        chain->serial = serial;
++        chain->count = 0;
++
++        entry = &chain->entries[0];
++        SERVER_START_REQ( start_hook_chain )
++        {
++            req->id = id;
++            req->event = EVENT_MIN;
++            wine_server_set_reply( req, entry->module, sizeof(entry->module) - sizeof(WCHAR) );
++            if (wine_server_call( req )) ok = FALSE;
++            else if (reply->tid || reply->proc)
++            {
++                started = TRUE;  /* the server counts the chain as in use */
++                if (reply->tid) ok = FALSE;  /* runs in another thread: not for us to keep */
++                else
++                {
++                    entry->module[wine_server_reply_size(req) / sizeof(WCHAR)] = 0;
++                    entry->handle  = wine_server_ptr_handle( reply->handle );
++                    entry->proc    = wine_server_get_ptr( reply->proc );
++                    entry->unicode = reply->unicode;
++                    handle = reply->handle;
++                    chain->count = 1;
++                }
++            }
++        }
++        SERVER_END_REQ;
++
++        while (ok && handle)
++        {
++            if (chain->count == capacity)
++            {
++                capacity *= 2;
++                if (!(bigger = realloc( chain, offsetof( struct hook_chain, entries[capacity] ))))
++                {
++                    ok = FALSE;
++                    break;
++                }
++                chain = bigger;
++            }
++            entry = &chain->entries[chain->count];
++            SERVER_START_REQ( get_hook_info )
++            {
++                req->handle = handle;
++                req->get_next = 1;
++                req->event = EVENT_MIN;
++                wine_server_set_reply( req, entry->module, sizeof(entry->module) - sizeof(WCHAR) );
++                handle = 0;
++                if (wine_server_call( req ) || reply->tid) ok = FALSE;
++                else if (reply->proc)
++                {
++                    entry->module[wine_server_reply_size(req) / sizeof(WCHAR)] = 0;
++                    entry->handle  = wine_server_ptr_handle( reply->handle );
++                    entry->proc    = wine_server_get_ptr( reply->proc );
++                    entry->unicode = reply->unicode;
++                    handle = reply->handle;
++                    chain->count++;
++                }
++            }
++            SERVER_END_REQ;
++        }
++
++        if (started)
++        {
++            SERVER_START_REQ( finish_hook_chain )
++            {
++                req->id = id;
++                wine_server_call( req );
++            }
++            SERVER_END_REQ;
++        }
++
++        if (ok && get_hooks_serial( id, &serial_after ) && serial_after == serial) return chain;
++        free( chain );
++        if (!ok) return NULL;
++        /* a hook was set or removed meanwhile: read again */
++    }
++    return NULL;
++}
++
++/* the hooks of one kind that run in this thread, or NULL to ask the server each time */
++static struct hook_chain *get_hook_chain( INT id )
++{
++    struct user_thread_info *thread_info = get_user_thread_info();
++    struct hook_thread_data *data = thread_info->hook_data;
++    struct hook_chain *chain;
++    int serial;
++
++    if (!data && !(data = thread_info->hook_data = calloc( 1, sizeof(*data) ))) return NULL;
++    if (!get_hooks_serial( id, &serial )) return NULL;
++    chain = data->chains[id - WH_MINHOOK];
++    if (chain && chain->serial == serial) return chain;
++    data->chains[id - WH_MINHOOK] = NULL;
++    release_hook_chain( chain );
++    return data->chains[id - WH_MINHOOK] = read_hook_chain( id );
++}
++
++/* whether a hook read earlier is still set, with the same procedure */
++static BOOL is_hook_still_set( const struct hook_chain_entry *entry )
++{
++    BOOL ret = FALSE;
++
++    SERVER_START_REQ( get_hook_info )
++    {
++        req->handle = wine_server_user_handle( entry->handle );
++        req->get_next = 0;
++        req->event = EVENT_MIN;
++        if (!wine_server_call( req ))
++            ret = reply->proc && wine_server_get_ptr( reply->proc ) == entry->proc;
++    }
++    SERVER_END_REQ;
+     return ret;
+ }
+ 
+@@ -355,15 +565,64 @@
+ 
+     return ret;
+ }
++
++/* call one hook of a chain kept by the thread; CallNextHookEx finds its place again */
++static LRESULT call_chain_hook( struct hook_chain *chain, UINT index, INT code, WPARAM wparam, LPARAM lparam,
++                                BOOL prev_unicode, size_t lparam_size, size_t message_size, BOOL ansi )
++{
++    struct hook_thread_data *data = get_user_thread_info()->hook_data;
++    struct hook_chain_entry *entry = &chain->entries[index];
++    struct hook_chain *prev_chain = data->current;
++    UINT prev_index = data->index;
++    struct win_hook_params info;
++    LRESULT ret;
+ 
++    memset( &info, 0, sizeof(info) );
++    info.handle       = entry->handle;
++    info.id           = chain->id;
++    info.proc         = entry->proc;
++    info.next_unicode = entry->unicode;
++    info.prev_unicode = prev_unicode;
++    info.code         = code;
++    info.wparam       = wparam;
++    info.lparam       = lparam;
++
++    chain->ref++;  /* the hook may set or remove hooks, which replaces the thread's chain */
++    data->current = chain;
++    data->index = index;
++    ret = call_hook( &info, entry->module, lparam_size, message_size, ansi );
++    data->current = prev_chain;
++    data->index = prev_index;
++    release_hook_chain( chain );
++    return ret;
++}
++
+ /***********************************************************************
+  *	     NtUserCallNextHookEx (win32u.@)
+  */
+ LRESULT WINAPI NtUserCallNextHookEx( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
+ {
+     struct user_thread_info *thread_info = get_user_thread_info();
++    struct hook_thread_data *data = thread_info->hook_data;
++    struct hook_chain *chain;
+     struct win_hook_params info;
+     WCHAR module[MAX_PATH];
++
++    /* the hook being called came from a chain kept here: the next one is its next entry */
++    if (data && (chain = data->current) && data->index < chain->count &&
++        chain->entries[data->index].handle == thread_info->hook)
++    {
++        UINT next = data->index + 1;
++        int serial;
++
++        if (!get_hooks_serial( chain->id, &serial ) || serial != chain->serial)
++        {
++            /* hooks were set or removed since the chain was read: skip those that are gone */
++            while (next < chain->count && !is_hook_still_set( &chain->entries[next] )) next++;
++        }
++        if (next >= chain->count) return 0;
++        return call_chain_hook( chain, next, code, wparam, lparam, thread_info->hook_unicode, 0, 0, FALSE );
++    }
+ 
+     memset( &info, 0, sizeof(info) );
+ 
+@@ -430,6 +689,7 @@
+                             size_t message_size, BOOL ansi )
+ {
+     struct win_hook_params info;
++    struct hook_chain *chain;
+     WCHAR module[MAX_PATH];
+     DWORD_PTR ret;
+ 
+@@ -441,6 +701,12 @@
+         return 0;
+     }
+ 
++    if (is_hook_cached( id ) && (chain = get_hook_chain( id )))
++    {
++        if (!chain->count) return 0;
++        return call_chain_hook( chain, 0, code, wparam, lparam, TRUE, lparam_size, message_size, ansi );
++    }
++
+     memset( &info, 0, sizeof(info) );
+     info.prev_unicode = TRUE;
+     info.id = id;
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -132,6 +132,7 @@
+     DWORD                         clipping_reset;         /* time when clipping was last reset */
+     struct session_thread_data   *session_data;           /* shared session thread data */
+     struct mouse_tracking_info   *mouse_tracking_info;    /* NtUserTrackMouseEvent handling */
++    struct hook_thread_data      *hook_data;              /* hook chains read from the server (hook.c) */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
+@@ -141,6 +142,8 @@
+     return CONTAINING_RECORD( NtUserGetThreadInfo(), struct user_thread_info, client_info );
+ }
+ 
++extern void free_hook_thread_data(void);
++
+ struct hook_extra_info
+ {
+     HHOOK handle;
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7457,6 +7457,7 @@
+     if (thread_info->idle_event) NtClose( thread_info->idle_event );
+     free( thread_info->session_data );
+     free( thread_info->mouse_tracking_info );
++    free_hook_thread_data();
+ 
+     exiting_thread_id = 0;
+ }
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1003,6 +1003,7 @@
+     unsigned int         changed_bits;
+     unsigned int         internal_bits;
+     int                  hooks_count[NB_HOOKS];
++    int                  hooks_serial[NB_HOOKS];
+ } queue_shm_t;
+ 
+ typedef volatile struct
+@@ -7095,6 +7096,6 @@
+     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 1809
++#define SERVER_PROTOCOL_VERSION 1810
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1019,6 +1019,7 @@
+     unsigned int         changed_bits;     /* changed wakeup bits */
+     unsigned int         internal_bits;    /* internal queue bits */
+     int                  hooks_count[NB_HOOKS];  /* active hooks count */
++    int                  hooks_serial[NB_HOOKS]; /* changes whenever a hook that runs in the thread is set or removed */
+ } queue_shm_t;
+ 
+ typedef volatile struct
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -335,6 +335,7 @@
+         SHARED_WRITE_BEGIN( queue->shared, queue_shm_t )
+         {
+             memset( (void *)shared->hooks_count, 0, sizeof(shared->hooks_count) );
++            memset( (void *)shared->hooks_serial, 0, sizeof(shared->hooks_serial) );
+             shared->access_time = monotonic_time;
+             shared->wake_mask = 0;
+             shared->wake_bits = 0;
+@@ -712,6 +713,7 @@
+     SHARED_WRITE_BEGIN( thread->queue->shared, queue_shm_t )
+     {
+         shared->hooks_count[index] += count;
++        shared->hooks_serial[index]++;   /* the thread reads its hook chains again (win32u/hook.c) */
+     }
+     SHARED_WRITE_END;
+ 

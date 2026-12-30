@@ -1,0 +1,190 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -24,6 +24,8 @@
+ #endif
+ 
+ #include <assert.h>
++#include <stdio.h>
++#include <time.h>
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+@@ -302,20 +304,125 @@
+     }
+ }
+ 
+-static void update_client_surfaces( HWND hwnd )
++/* WINE_WINPOS_LOG: one line to stderr for each burst of window operations (a burst ends
++ * after 300 ms without one): how many there were, from first to last, the time spent in
++ * them, and how much of it on client surfaces. Holds no window names or text. */
++static struct
++{
++    pthread_mutex_t lock;
++    double first, last, inside, surfaces;
++    unsigned int count, updated, skipped;
++} winpos_log = { PTHREAD_MUTEX_INITIALIZER };
++
++static double winpos_log_time(void)
++{
++    static int enabled = -1;
++    struct timespec ts;
++
++    if (enabled < 0) enabled = getenv( "WINE_WINPOS_LOG" ) != NULL;
++    if (!enabled) return 0;
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
++}
++
++static void winpos_log_operation( double start )
++{
++    double now = winpos_log_time();
++
++    pthread_mutex_lock( &winpos_log.lock );
++    if (winpos_log.count && start - winpos_log.last > 300)
++    {
++        fprintf( stderr, "winpos: %u operations in %.0f ms, %.1f ms inside, %.1f ms on client surfaces (%u looked at, %u left out)\n",
++                 winpos_log.count, winpos_log.last - winpos_log.first, winpos_log.inside, winpos_log.surfaces,
++                 winpos_log.updated, winpos_log.skipped );
++        winpos_log.count = winpos_log.updated = winpos_log.skipped = 0;
++        winpos_log.inside = winpos_log.surfaces = 0;
++    }
++    if (!winpos_log.count++) winpos_log.first = start;
++    winpos_log.last = now;
++    winpos_log.inside += now - start;
++    pthread_mutex_unlock( &winpos_log.lock );
++}
++
++/* What changed in a top-level window, for update_client_surfaces(): window hwnd, which
++ * covered old_rect and covers new_rect now (screen coordinates, in dpi; both empty if it
++ * was and is hidden). */
++struct window_change
++{
++    HWND hwnd;
++    RECT old_rect;
++    RECT new_rect;
++    UINT dpi;
++};
++
++/* Whether the change can concern a client surface of window target: the surfaces of the
++ * changed window and of the windows inside it (they moved, or were shown or hidden, with
++ * it), and those of windows that it lies over or lay over (what is seen of them changed). */
++static BOOL window_change_concerns( const struct window_change *change, HWND target )
++{
++    RECT rect, tmp;
++    HWND parent = target;
++    int depth;
++
++    /* not is_child(): that one stops at a window without WS_CHILD, and programs do put
++     * popup-style windows inside others */
++    for (depth = 0; parent && depth < 64; depth++)
++    {
++        if (parent == change->hwnd) return TRUE;
++        parent = NtUserGetAncestor( parent, GA_PARENT );
++    }
++    if (depth == 64) return TRUE;
++    if (IsRectEmpty( &change->old_rect ) && IsRectEmpty( &change->new_rect )) return FALSE;
++    if (!get_window_rect_rel( target, COORDS_SCREEN, &rect, change->dpi )) return TRUE;
++    return intersect_rect( &tmp, &rect, &change->old_rect ) || intersect_rect( &tmp, &rect, &change->new_rect );
++}
++
++/* Has the driver look again at the client surfaces (OpenGL, Direct3D, Vulkan) of a
++ * top-level window: all of them, or with change those the change can concern. A program
++ * rebuilds a part of its window with hundreds of window operations (Altium Designer when a
++ * panel is pinned or unpinned), and looking at every surface of the window after each of
++ * them, a dozen server calls a surface, made each operation cost a millisecond and more
++ * in a window with twenty surfaces. */
++static void update_client_surfaces( HWND hwnd, const struct window_change *change )
+ {
+     struct client_surface *surface, *next;
++    unsigned int updated = 0, skipped = 0;
++    double start = winpos_log_time();
+ 
+     pthread_mutex_lock( &surfaces_lock );
+ 
+     LIST_FOR_EACH_ENTRY_SAFE( surface, next, &client_surfaces, struct client_surface, entry )
+     {
+         if (NtUserGetAncestor( surface->hwnd, GA_ROOT ) != hwnd) continue;
++        if (change && !window_change_concerns( change, surface->hwnd ))
++        {
++            skipped++;
++            continue;
++        }
+         surface->funcs->update( surface );
+         InterlockedExchange( &surface->updated, 1 );
++        updated++;
+     }
+ 
+     pthread_mutex_unlock( &surfaces_lock );
++
++    if (start)
++    {
++        double end = winpos_log_time();
++        pthread_mutex_lock( &winpos_log.lock );
++        winpos_log.surfaces += end - start;
++        winpos_log.updated += updated;
++        winpos_log.skipped += skipped;
++        pthread_mutex_unlock( &winpos_log.lock );
++    }
++}
++
++/* WINE_UPDATE_ALL_CLIENT_SURFACES: every surface after every window operation, as before */
++static BOOL update_all_client_surfaces(void)
++{
++    static int all = -1;
++    if (all < 0) all = getenv( "WINE_UPDATE_ALL_CLIENT_SURFACES" ) != NULL;
++    return all;
+ }
+ 
+ /* A window whose drawing is paused (WM_SETREDRAW) has no WS_VISIBLE bit, so hiding it
+@@ -332,7 +439,7 @@
+     style.styleOld = style.styleNew = get_window_long( hwnd, GWL_STYLE );
+     if (style.styleNew & WS_VISIBLE) return;
+     user_driver->pSetWindowStyle( hwnd, WINE_GWL_HIDE_PAUSED, &style );
+-    update_client_surfaces( NtUserGetAncestor( hwnd, GA_ROOT ) );
++    update_client_surfaces( NtUserGetAncestor( hwnd, GA_ROOT ), NULL );
+ }
+ 
+ void *client_surface_create( UINT size, const struct client_surface_funcs *funcs, HWND hwnd )
+@@ -2298,6 +2405,7 @@
+     UINT raw_dpi, monitor_dpi, dpi = get_thread_dpi();
+     BOOL ret, is_layered, is_child, need_icons = FALSE, dummy_shm_surface = FALSE;
+     struct window_rects old_rects;
++    double log_start = winpos_log_time();
+     RECT extra_rects[3];
+     struct window_surface *old_surface;
+     HICON icon, icon_small;
+@@ -2494,9 +2602,33 @@
+ 
+         user_driver->pWindowPosChanged( hwnd, insert_after, owner_hint, swp_flags, &monitor_rects,
+                                         get_driver_window_surface( new_surface, raw_dpi ) );
+-        update_client_surfaces( toplevel );
++
++        if (hwnd == toplevel || update_all_client_surfaces())
++            update_client_surfaces( toplevel, NULL );
++        else
++        {
++            struct window_change change = { .hwnd = get_full_window_handle( hwnd ), .dpi = get_dpi_for_window( hwnd ) };
++            HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
++
++            if (parent && (get_window_long( parent, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL))
++                update_client_surfaces( toplevel, NULL );   /* its rectangles are mirrored: no guessing */
++            else
++            {
++                /* a window that was hidden and still is covers nothing */
++                if (((get_window_long( hwnd, GWL_STYLE ) & WS_VISIBLE) || (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) &&
++                    get_window_rect_rel( hwnd, COORDS_SCREEN, &change.new_rect, change.dpi ))
++                {
++                    /* the old rectangle is relative to the same parent as the new one */
++                    change.old_rect = old_rects.window;
++                    OffsetRect( &change.old_rect, change.new_rect.left - new_rects->window.left,
++                                change.new_rect.top - new_rects->window.top );
++                }
++                update_client_surfaces( toplevel, &change );
++            }
++        }
+     }
+ 
++    if (log_start) winpos_log_operation( log_start );
+     return ret;
+ }
+ 

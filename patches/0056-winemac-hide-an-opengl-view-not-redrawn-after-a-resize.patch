@@ -1,0 +1,307 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -5002,7 +5002,41 @@
+         [view setHidden:hidden];
+         [(WineWindow*)view.window updateForGLSubviews];
+     });
++}
+ }
++
++/***********************************************************************
++ *              macdrv_view_check_stale_later
++ *
++ * The view's window got another size and the view has to be drawn at that size. Look
++ * again in a while: if nothing drew to it (macdrv_view_is_stale(), which also has the
++ * reasons) and the window's own pixels under it are a picture and not black, the program
++ * draws this window with GDI now, and the view comes out of the way.
++ */
++void macdrv_view_check_stale_later(macdrv_view v, int ms)
++{
++    WineContentView* view = (WineContentView*)v;
++
++    if (!view) return;
++    [view retain];
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++        WineContentView* content = (WineContentView*)[view superview];
++
++        if (macdrv_view_is_stale(v) && ![view isHidden] && [content isKindOfClass:[WineContentView class]])
++        {
++            double black = 1, white, uncovered = 0;
++
++            [content sampleRect:cgrect_win_from_mac(NSRectToCGRect([view frame])) views:NULL count:0
++                          black:&black white:&white uncovered:&uncovered];
++            if (uncovered > 0 && black <= 0.7 && macdrv_view_set_covered(v))
++            {
++                next_hide_generation(view);
++                [view setHidden:YES];
++                [(WineWindow*)view.window updateForGLSubviews];
++            }
++        }
++        [view release];
++    });
+ }
+ 
+ /***********************************************************************
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -567,6 +567,10 @@
+ extern void macdrv_set_view_hidden_later(macdrv_view v, int ms);
+ extern void macdrv_set_view_hidden_unless_changed(macdrv_view v, int ms);
+ extern void macdrv_dispose_view_later(macdrv_view v, int ms);
++extern void macdrv_view_check_stale_later(macdrv_view v, int ms);
++/* in window.c, for the above: see "Dead OpenGL views" */
++extern int macdrv_view_is_stale(macdrv_view v);
++extern int macdrv_view_set_covered(macdrv_view v);
+ extern void macdrv_add_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern void macdrv_remove_view_opengl_context(macdrv_view v, macdrv_opengl_context c);
+ extern macdrv_metal_device macdrv_create_metal_device(void);
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1537,12 +1537,16 @@
+     /* see "Dead OpenGL views" */
+     void *presenter;            /* the OpenGL context that presented to the view last */
+     BOOL dead;                  /* that context was destroyed, and nothing presented since */
+-    BOOL covered;               /* GDI has drawn over the dead view: it is hidden */
++    BOOL stale;                 /* the window was resized long ago and nothing presented since */
++    BOOL covered;               /* GDI has drawn over the dead or stale view: it is hidden */
+     macdrv_window window;       /* the Mac window holding the view, and the view's frame in */
+     RECT rect;                  /* that window's content coordinates, at the last update */
++    SIZE drawn_size;            /* the size of the window when the view was last presented to */
++    ULONGLONG resized;          /* when the window got another size than that; 0 while it has it */
+ } shared_views[MAX_SHARED_VIEWS];
+ static int shared_view_count;
+-/* dead_view_count (declared above macdrv_lingering_flush): dead and not yet covered */
++#define STALE_VIEW_MS 1000   /* see "Dead OpenGL views" */
++/* dead_view_count (declared above macdrv_lingering_flush): dead or stale, and not yet covered */
+ static pthread_mutex_t shared_view_mutex = PTHREAD_MUTEX_INITIALIZER;
+ 
+ /* the view the window's OpenGL surfaces share, with one more user; NULL if there is none */
+@@ -1596,7 +1600,7 @@
+         if (--shared_views[i].refs > 0) last = FALSE;
+         else
+         {
+-            if (shared_views[i].dead && !shared_views[i].covered) dead_view_count--;
++            if ((shared_views[i].dead || shared_views[i].stale) && !shared_views[i].covered) dead_view_count--;
+             shared_views[i] = shared_views[--shared_view_count];
+         }
+         break;
+@@ -1621,14 +1625,27 @@
+ 
+ static void set_surface_view_shown(struct macdrv_client_surface *surface, BOOL shown)
+ {
++    BOOL check = FALSE;
+     int i;
+ 
+     surface->shown = shown;
+     if (!surface->shares_view) return;
+     pthread_mutex_lock(&shared_view_mutex);
+     for (i = 0; i < shared_view_count; i++)
+-        if (shared_views[i].view == surface->cocoa_view) { shared_views[i].shown = shown; break; }
++    {
++        if (shared_views[i].view != surface->cocoa_view) continue;
++        /* shown while it waits for a frame at a new size: the wait starts now, see
++         * "Dead OpenGL views" */
++        if (shown && !shared_views[i].shown && shared_views[i].resized && !shared_views[i].stale)
++        {
++            shared_views[i].resized = linger_now();
++            check = TRUE;
++        }
++        shared_views[i].shown = shown;
++        break;
++    }
+     pthread_mutex_unlock(&shared_view_mutex);
++    if (check) macdrv_view_check_stale_later(surface->cocoa_view, STALE_VIEW_MS);
+ }
+ 
+ /***********************************************************************
+@@ -1650,6 +1667,18 @@
+  * window updates, until a context presents to it again. A context that goes on to draw
+  * another window does not make a view dead: wined3d has one context for all the windows
+  * of a device.
++ *
++ * That left the case in which the device lives on, because another window of the program
++ * uses it: with a board open before the schematic, WPF's device serves the board's panel,
++ * the schematic's panel gets its one frame from it and is drawn in software from then on,
++ * and no context is destroyed. The frame is drawn before the panel has its place, at
++ * another size, and was then shown stretched over the panel for good. The mark of it: the
++ * window got another size and nothing presented to the view at that size. A program that
++ * draws a window with OpenGL draws it again when it is resized, and soon; so a view that
++ * has waited STALE_VIEW_MS for that, on screen, is stale. A stale view is treated as a
++ * dead one, with one more look at the window's pixels when the wait is over, since a page
++ * that does not change is not drawn again. Should the program only have been busy, its
++ * next frame brings the view back like any other.
+  */
+ 
+ /* called with shared_view_mutex held */
+@@ -1672,9 +1701,12 @@
+     return ret;
+ }
+ 
+-/* where the view is, for macdrv_lingering_flush() */
++/* where the view is, for macdrv_lingering_flush(); and whether its window still has the
++ * size the view was drawn at */
+ static void view_set_place(macdrv_view view, macdrv_window window, const RECT *rect)
+ {
++    SIZE size = { rect->right - rect->left, rect->bottom - rect->top };
++    BOOL check = FALSE;
+     int i;
+ 
+     pthread_mutex_lock(&shared_view_mutex);
+@@ -1682,12 +1714,29 @@
+     {
+         shared_views[i].window = window;
+         shared_views[i].rect = *rect;
++        if (shared_views[i].presenter && shared_views[i].drawn_size.cx && size.cx > 0 && size.cy > 0)
++        {
++            if (size.cx == shared_views[i].drawn_size.cx && size.cy == shared_views[i].drawn_size.cy)
++            {
++                /* the size it was drawn at, again: its frame fits */
++                if (shared_views[i].stale && !shared_views[i].dead && !shared_views[i].covered) dead_view_count--;
++                shared_views[i].stale = FALSE;
++                shared_views[i].resized = 0;
++            }
++            else if (!shared_views[i].resized)
++            {
++                shared_views[i].resized = linger_now();
++                check = shared_views[i].shown;
++            }
++        }
+     }
+     pthread_mutex_unlock(&shared_view_mutex);
++    if (check) macdrv_view_check_stale_later(view, STALE_VIEW_MS);
+ }
+ 
+-/* the view has a context drawing to it; returns whether it was hidden as covered */
+-static BOOL view_set_presenter(macdrv_view view, void *context)
++/* the view has a context drawing to it, its window having this size; returns whether the
++ * view was hidden as covered */
++static BOOL view_set_presenter(macdrv_view view, void *context, const SIZE *size)
+ {
+     BOOL was_covered = FALSE;
+     int i;
+@@ -1696,22 +1745,90 @@
+     if ((i = shared_view_find(view)) >= 0)
+     {
+         shared_views[i].presenter = context;
+-        if (shared_views[i].dead && !shared_views[i].covered) dead_view_count--;
++        if ((shared_views[i].dead || shared_views[i].stale) && !shared_views[i].covered) dead_view_count--;
+         was_covered = shared_views[i].covered;
+-        shared_views[i].dead = shared_views[i].covered = FALSE;
++        shared_views[i].dead = shared_views[i].stale = shared_views[i].covered = FALSE;
++        shared_views[i].drawn_size = *size;
++        shared_views[i].resized = 0;
+     }
+     pthread_mutex_unlock(&shared_view_mutex);
+     return was_covered;
+ }
+ 
++static SIZE client_surface_size(struct macdrv_client_surface *surface)
++{
++    HWND hwnd = surface->client.hwnd;
++    SIZE size = { 0, 0 };
++    RECT rect;
++
++    if (NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI)))
++    {
++        size.cx = rect.right - rect.left;
++        size.cy = rect.bottom - rect.top;
++    }
++    return size;
++}
++
+ /***********************************************************************
++ *              macdrv_view_is_stale
++ *
++ * Called on the Mac main thread, STALE_VIEW_MS after the view's window got another size
++ * than the view was drawn at: whether it still waits for a frame, on screen. From here on
++ * it is stale, and macdrv_lingering_flush() looks at it as at a dead view.
++ */
++int macdrv_view_is_stale(macdrv_view view)
++{
++    int i, ret = 0;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if ((i = shared_view_find(view)) >= 0 && shared_views[i].presenter && shared_views[i].resized &&
++        shared_views[i].shown && !shared_views[i].covered &&
++        linger_now() - shared_views[i].resized >= STALE_VIEW_MS - 20)
++    {
++        if (!shared_views[i].stale)
++        {
++            if (!shared_views[i].dead) dead_view_count++;
++            shared_views[i].stale = TRUE;
++            if (getenv("WINE_MAC_GL_LOG"))
++                fprintf(stderr, "gl: view %p of window %p got another size and no frame since: stale\n",
++                        view, shared_views[i].hwnd);
++        }
++        ret = 1;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return ret;
++}
++
++/***********************************************************************
++ *              macdrv_view_set_covered
++ *
++ * The Mac side found the window's own picture under a dead or stale view and hides it.
++ */
++int macdrv_view_set_covered(macdrv_view view)
++{
++    int i, ret = 0;
++
++    pthread_mutex_lock(&shared_view_mutex);
++    if ((i = shared_view_find(view)) >= 0 && (shared_views[i].dead || shared_views[i].stale) && !shared_views[i].covered)
++    {
++        shared_views[i].covered = TRUE;
++        dead_view_count--;
++        ret = 1;
++    }
++    pthread_mutex_unlock(&shared_view_mutex);
++    return ret;
++}
++
++/***********************************************************************
+  *              macdrv_client_surface_presented_by
+  *
+  * An OpenGL context presented a frame to the surface's view.
+  */
+ void macdrv_client_surface_presented_by(struct macdrv_client_surface *surface, void *context)
+ {
+-    if (surface->shares_view) view_set_presenter(surface->cocoa_view, context);
++    SIZE size = client_surface_size(surface);
++
++    if (surface->shares_view) view_set_presenter(surface->cocoa_view, context, &size);
+ }
+ 
+ /***********************************************************************
+@@ -1726,8 +1843,11 @@
+ {
+     BOOL visible;
+ 
++    SIZE size;
++
+     if (!surface->shares_view || !view_is_covered(surface->cocoa_view)) return;
+-    if (!view_set_presenter(surface->cocoa_view, context)) return;
++    size = client_surface_size(surface);
++    if (!view_set_presenter(surface->cocoa_view, context, &size)) return;
+     if (!macdrv_client_surface_is_shown(surface)) return;
+     visible = window_shown_or_paused(surface->client.hwnd);
+     TRACE("view %p is drawn to again, %s\n", surface->cocoa_view, visible ? "shown" : "hidden");
+@@ -1753,7 +1873,7 @@
+         {
+             TRACE("view %p of hwnd %p is dead\n", shared_views[i].view, shared_views[i].hwnd);
+             shared_views[i].dead = TRUE;
+-            dead_view_count++;
++            if (!shared_views[i].stale && !shared_views[i].covered) dead_view_count++;
+         }
+     }
+     pthread_mutex_unlock(&shared_view_mutex);
+@@ -1774,7 +1894,8 @@
+         unsigned int total = 0, drawn = 0;
+         int x, y;
+ 
+-        if (!shared_views[i].dead || shared_views[i].covered || shared_views[i].window != window) continue;
++        if (!(shared_views[i].dead || (shared_views[i].stale && shared_views[i].shown)) ||
++            shared_views[i].covered || shared_views[i].window != window) continue;
+         OffsetRect(&r, -surface_rect->left, -surface_rect->top);
+         if (!intersect_rect(&r, &r, &bitmap) || !intersect_rect(&touched, &r, dirty)) continue;
+         for (y = r.top; y < r.bottom; y += 8)

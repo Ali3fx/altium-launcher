@@ -149,7 +149,8 @@ runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 | A side panel left black and white after it is pinned | patch 52 |
 | Altium at 60 % of a processor core after a panel was rebuilt | patch 53 |
 | Altium freezing for good while it opened documents or started a helper program | patch 54 |
-| The Properties panel staying black or frozen on one early picture | patch 55 |
+| The Properties panel staying black or frozen on one early picture | patches 55, 56 |
+| Slow pinning and unpinning of panels (a server round trip for every hooked message) | patches 57, 58 |
 | Command as Ctrl (optional), Command-Shift-Z as Redo | Settings › Use Mac shortcuts; patch 46 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
