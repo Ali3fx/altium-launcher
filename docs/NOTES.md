@@ -2766,3 +2766,168 @@ not attach a debugger to the user's Altium; ask for a logged start instead.
 A trap met on the way: `AppDomain.FirstChanceException` with a handler that reads
 `Exception.StackTrace` ends a .NET Framework 4.8 program under Wine with "internal error in
 the .NET Runtime ... 80131506". Log the type and message only.
+
+## Larger compound-file reads and .NET without PGO, timed in Altium (30 Dec)
+
+**Outcome:** the read patch was dropped (no gain); the .NET setting was
+dropped too (31 Dec): the main window comes 1-2 s sooner, but two hangs with it are unexplained,
+though none came in 60 more starts (below). `DOTNET_TieredPGO=0` in launch.env still sets it. Both ideas come from lazy-jubei/altium-wine v1.6.1: "patch 59" (their 0062) and
+`DOTNET_TieredPGO=0` (set in `packaging/launcher.sh` for these tests). Altium opens boards with
+`StgOpenStorage` mode 0x20 (read, deny write), the mode in which the patch helps.
+
+**Method.** M5 Pro on battery, Altium 26.12.2, stock 1.2.4 Wine with and without the new
+`ole32.dll`, PGO on and off: four combinations, three sessions each, order rotated. Every
+session ran in a new copy-on-write clone of the environment, without the saved workspace.
+End = last quarter second above 0.7 of a core before 8 s of rest. A 3 s rest is too short:
+one open was cut off at 1.5 s. Altium's mesh cache from earlier use was in the clone.
+
+| Mean wall time | neither | patch 59 | PGO off | both |
+|---|---|---|---|---|
+| Start-up until quiet | 48.2 s | 50.4 s | 45.0 s | 45.1 s |
+| SODIMM, 6.9 MB, first board | 4.9 s | 5.0 s | 4.8 s | 4.8 s |
+| MiniPC, 50 MB, second | 19.1 s | 18.4 s | 18.0 s | 18.2 s |
+| Kame_MB, 24 MB, third (median) | 9.9 s | 9.6 s | 10.1 s | 10.1 s |
+
+- PGO off: start-up 44.6-45.9 s against 47.6-53.5 s, no overlap. MiniPC 0.7 s (standard
+  error 0.3) and 1.7 CPU-s less. Kame_MB about 0.4 s *slower* by the medians. Kame_MB had
+  one outlier, 15.7 s, with neither change.
+- Patch 59: no difference outside the noise on any board (MiniPC -0.3 s, standard error
+  0.35). Reading the whole 50 MB file takes only 0.15 s here to begin with.
+- Not measured: files on a slow disk.
+- Their `diagnostics/compound-file-check.c` (20,000 random operations on four kinds of file) passes
+  with the old and the new DLL, 64- and 32-bit.
+
+**Frame rates with PGO off** (MiniPC board, 1875x1745 view, 60 input steps a second; medians of
+8 s each, early and again after 90 s of panning and rotating; three sessions with PGO on, two
+with it off plus a trial with a 10 s workout). Pan early 51.8-53.5 fps on, 52.3-53.0 off; pan
+late 49.2-53.0 on, 50.8-53.3 off; 3D early 35.4-36.4 on, 35.5-36.5 off; 3D late 39.0-41.0 on,
+39.5-40.1 off. No difference to see. CPU per frame in 3D late: 29.8-32.8 ms on, 31.3-33.4 off.
+The full self-test with `--windows` passes on the app with the setting (38 checks).
+
+**Two starts hung, both with PGO off.** The first had its main window up and used about two
+cores; the second hung earlier, before any main window. Both logs have, from Rosetta:
+
+    assertion failed [lr_abi_info.kind == AbiKind::TranslatedCode]: expected saved LR to be in
+    translated code ... (ThreadContextRegisterState.cpp:443 guest_gpr_state_from_host_state)
+
+In the first, the thread in that assertion is `Chrome_IOThread` (Altium's built-in browser,
+native code); in the second it is a `wine_threadpool_worker`, with a thread waiting for a
+critical section the main thread holds. Starts have hung before without this setting (24 and
+28 Dec, both noted above; their logs were not checked for this message). Count over all of the day's sessions: 2 of 11 with PGO off, 0 of 12 with it on;
+by chance alone about 1 in 5 (Fisher, one-sided 0.22), so neither cleared nor convicted. The
+message is in none of the ten kept logs of the user's own starts (PGO on). Untested idea: the
+function reads another thread's registers, which `NtFlushProcessWriteBuffers` does to every
+thread for the .NET collector (see patch 54).
+Kept in the build folder's `logs/`: `stuck-*`, `fps-pgo-20261230.txt`, `ab-p59-pgo-20261230.txt`.
+
+**60 more starts, none hung** (30 each way, order alternating, mains power, a new clone each
+time, no board opened; 25 s of waiting after the main window, then a normal close). The Rosetta
+message appeared in no log.
+
+| Mean (standard deviation) | PGO off | PGO on |
+|---|---|---|
+| Main window up (checked every 2 s) | 26.8 s (0.5) | 28.7 s (1.3) |
+| CPU time, start to 25 s after the window | 51.2 s (1.0) | 56.2 s (2.0) |
+
+- PGO off is 1.8 s sooner (95% interval 1.3-2.4) and uses 5.0 CPU-s less (4.3-5.6), less in all
+  30 pairs.
+- None in 30 still allows a hang rate of up to about 10% (95% bound). With the earlier sessions:
+  2 of 41 off, 0 of 42 on, Fisher one-sided 0.24.
+- The earlier sessions, both hangs included, were on *battery*; these were on mains. Hence:
+
+**The same 60 starts on battery (31 Dec, 90% down to 69%), none hung**, no Rosetta message. Window
+26.2 s off, 27.2 s on (1.0 s sooner, 0.8-1.2); CPU 49.5 s off, 54.1 s on (4.6 less, 4.4-4.7).
+
+- All sessions: 2 of 71 off, 0 of 72 on; Fisher one-sided 0.24. For the 60 new starts with PGO
+  off alone, the 95% bound on the hang rate is about 5%.
+- 2 of 11 and then 0 of 60 with PGO off is itself unlikely by chance (0.02), so the first sessions
+  probably differed in something. Both hangs were in the frame-rate sessions, 2 of 5 with PGO off,
+  which had `WINE_MAC_FRAME_STATS=1`. That counter only runs in `nextDrawable` and neither hung
+  log has a line from it, so it is an unlikely cause, but starts with it were not repeated.
+  The battery was also lower then (16% soon after the second hang). Cause still unknown.
+- None of the 120 starts opened a board.
+
+Scripts and results: `logs/starts/` and `logs/starts-battery/` in the build folder.
+
+## Zooming into a dense schematic: 5-8 frames a second (1 Jan; patch 59)
+
+Boards zoom well (30 fps at 30 wheel steps a second, 100-120 at 120). Schematics do not once zoomed
+in: Altium draws every label of the sheet at any zoom (862 on Arria10_Ground) and leaves it to
+Direct2D to drop what is out of sight. We made a full-size picture of each one first: 170-330 MB a
+frame at the deepest zoom, over the 96 MB of the glyph run cache, so nothing was ever reused.
+Patch 59 leaves a run out when a generous box around it misses the target and its clip.
+
+Ctrl+wheel bursts, view 3027x2069, same session order, middle seconds; before measured twice:
+
+| Sheet, steps | fps before | fps after | text, ms a frame |
+|---|---|---|---|
+| Ground, 120/s | 18-51 | 77-104 | 6-8 -> 0.4 |
+| Ground, 120/s tiny (trackpad) | 6-8 | 18-25 | 126-129 -> 0.2 |
+| SL_FPGA_Auto_2E, 120/s | 25-43 | 80-121 | 8.6 -> 0.3 |
+| SL_FPGA_Auto_2E, 120/s tiny | 4-6 | 18-25 | 213 -> 0.2 |
+
+- Pixels: `d2d_text_edge_probe` (18,000 labels in, at and beyond the edges, turned, mirrored, with
+  offsets, right to left, clipped, at two DPIs) and `d2d_compare` give the same checksum with and
+  without the patch. A version made wrong on purpose (edges 90 pixels too far in) changes it.
+- Command lists return before the check. Sideways runs and runs without advances are always drawn.
+- The user tried it in Altium on 1 Jan: "very smooth".
+- Still there: a 250-500 ms hitch at the first step, and 20 ms a frame when all 860 labels are in
+  sight at a new size (`d2d_zoomtext_probe`; 12.5 of it DirectWrite, which loads the same outline
+  again for every size).
+
+## Permissions that survive updates (1 Jan; certificate made, not released)
+
+macOS keeps a permission for a program's "designated requirement". Ad hoc signed, that is the hash of
+the exact build. Signed with any certificate, also a self-made one, it is the identifier and the
+certificate. The program macOS asks for is the loader inside Altium Designer.app (`MacOS/wine`, seen
+in tccd's log), not the bundle and not Altium Launcher. So:
+
+- `packaging/signing_identity.sh create` makes the certificate in the login Keychain and writes its
+  public fingerprint to `signing_certificate.txt`; `publish_release.sh` then insists on it.
+- `make_app.sh` signs with it, ad hoc without it. `engine.sh` copies the signed loader as it is.
+- Tried with a throwaway certificate: version 9.0.2 satisfies the requirement of 9.0.1, an ad hoc one
+  does not; Altium starts from it; `codesign --verify --deep`, which the updater uses, passes.
+- People are asked once more at the first signed version. Gatekeeper still wants "Open Anyway".
+- `.github/workflows/release.yml` has no certificate: a release built there would be ad hoc.
+- The certificate "Altium Launcher Signing" was made on 1 Jan (valid to December 2051). It exists only in
+  the login Keychain of the Mac that makes the releases until a copy is exported.
+- Not tried: a real prompt granted in one version and remembered in the next.
+
+## katetteh/altium-launcher, a fork of 1.2.4 (1 Jan; looked at, nothing taken)
+
+- Their patch 59 (unloading a library while .NET stops all threads freezes the process): real here.
+  `unload_flush_probe.exe` freezes 1.2.4 within a second, 3 of 3; with their patch it ran 3 of 3.
+  It is a Rosetta fault, `dlclose` against reading the threads' registers. Patch 54 covers only
+  `fork`. Not shown in Altium itself; one start that hung around 27 Dec looks like it. It does not
+  explain the two hangs of 30 Dec. Library loading by DXMT or macOS is not covered by their patch.
+- Patch 60 (no display mode -> crash in winemac's display.c): the check is missing here too; never seen.
+  Worth another look: a start here lost its display and ended in an error dialog (next section, last runs).
+- Patch 61 and the exit-window test are test aids. Their watcher samples Altium when it waits for the
+  loader lock: useful for reports, not a fix.
+
+## Freeze when a library is unloaded while .NET collects (1 Jan; patch 60)
+
+Which library operation meets `thread_get_register_pointer_values` badly, tried with a plain x86_64
+Mac program under Rosetta, 40 libraries each:
+
+- Unloading: the whole process stops, 4 of 4. Without the register reads it is fine.
+- Loading: never, neither first loads nor repeated ones. (A first load takes 0.2 s or more, as macOS
+  checks and translates the file; a short time limit makes that look like a freeze.)
+- Opening and closing a library that stays loaded, and unmapping ordinary code: fine.
+
+Patch 60 puts ntdll's `dlclose` calls under the counters of patch 54 (`unload_library` in process.c).
+Unlike the fork's patch it leaves `dlopen` alone, so the collector does not wait for slow loads.
+
+- `unload_flush_probe`: 1.2.4 with patch 59 froze 3 of 3; with patch 60 it passed 5 of 5, the
+  longest 40 s with 4 loading and 3 flushing threads. `env/unload_flush_test.sh` is in the self-test.
+- Not covered: a library unloaded by DXMT or by macOS itself.
+- In Altium (1 Jan, environment clone; start, two schematics and a board, zoom, close): 4 of 4 fine, no
+  lock waits in the logs. One run logged every library unloaded: 10, all `kerberos.so`, all through
+  `unload_library`, none by macOS or DXMT.
+- Five more starts later that day: 4 fine, 1 stopped at Altium's own error dialog (`TShowException`) before
+  the main window. Not the freeze: the sample shows the process alive in its event loops, with no unload or
+  flush in it. Its log has 162 lines of `find_monitor_from_path`/`display_mode_changed` errors for the
+  external display `GSM5BC2`, in no other run; it ends 16:59:33 and macOS rewrote its display layout at
+  16:59:37. So most likely the external display went away while Altium started. Inferred, not reproduced, and
+  not tried on 1.2.4. Starts after the display was gone were fine. The text of the dialog was not seen.
+- Self-test with windows on the build with 59 and 60: all checks passed.

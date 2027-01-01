@@ -1,0 +1,122 @@
+Unloading a library no longer meets NtFlushProcessWriteBuffers().
+
+Under Rosetta a dlclose() that unloads a library stops the whole process for good when another
+thread is asking for the registers of every thread, which the .NET garbage collector does all the
+time through FlushProcessWriteBuffers(). The thread in dlclose() holds the loader lock.
+
+Patch 54 found the same for fork(); its counters now cover ntdll's dlclose() calls as well.
+Loading a library is left alone: it does not freeze, and it can take long enough to hold up the
+collector. The freeze was first described by Kelvin Tetteh Addo (katetteh/altium-launcher), whose
+patch guards dlopen() too. Test: probes/unload_flush_probe.c.
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -25,6 +25,7 @@
+ 
+ #include "config.h"
+ 
++#include <dlfcn.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <signal.h>
+@@ -838,18 +839,18 @@
+ }
+ 
+ 
+-/* Under Rosetta on a Mac two things stop the whole process for good when they happen at
++/* Under Rosetta on a Mac three things stop the whole process for good when they happen at
+  * the same time as NtFlushProcessWriteBuffers(), which asks the kernel for the registers
+- * of every thread: a fork(), and a second flush from another thread. The .NET garbage
+- * collector flushes all the time, so a program that starts another one while it
+- * collects freezes.
++ * of every thread: a fork(), a library being unloaded by dlclose(), and a second flush from
++ * another thread. The .NET garbage collector flushes all the time, so a program that starts
++ * another one or frees a DLL while it collects freezes. Loading a library is harmless.
+  *
+  * Flushes take turns under a lock (virtual.c). A fork and a flush take turns through two
+  * counters. No lock is held across the fork: it can wait a long time for a thread that
+  * was suspended inside malloc(), and the thread that will let it go on may be the one
+  * that flushes. A fork goes first; it only waits for a walk over the threads that has
+- * already begun. */
+-LONG fork_count;   /* threads that are in fork(), or about to be */
++ * already begun. Unloading a library is treated like a fork. */
++LONG fork_count;   /* threads that are in fork() or dlclose(), or about to be */
+ LONG flush_count;  /* set while a thread walks the threads in NtFlushProcessWriteBuffers() */
+ 
+ static pid_t fork_process(void)
+@@ -867,6 +868,19 @@
+     return pid;
+ }
+ 
++/* dlclose() for libraries that may really be unloaded */
++void unload_library( void *handle )
++{
++#ifdef __APPLE__
++    InterlockedIncrement( &fork_count );
++    while (ReadNoFence( &flush_count )) sched_yield();
++    dlclose( handle );
++    InterlockedDecrement( &fork_count );
++#else
++    dlclose( handle );
++#endif
++}
++
+ 
+ /***********************************************************************
+  *           spawn_process
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -206,6 +206,7 @@
+ extern pthread_mutex_t fd_cache_mutex;
+ extern LONG fork_count;
+ extern LONG flush_count;
++extern void unload_library( void *handle );
+ extern struct _KUSER_SHARED_DATA *user_shared_data;
+ 
+ extern BOOL simulate_writecopy;
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -800,8 +800,8 @@
+         if (!--builtin->refcount)
+         {
+             list_remove( &builtin->entry );
+-            if (builtin->handle) dlclose( builtin->handle );
+-            if (builtin->unix_handle) dlclose( builtin->unix_handle );
++            if (builtin->handle) unload_library( builtin->handle );
++            if (builtin->unix_handle) unload_library( builtin->unix_handle );
+             free( builtin->unix_path );
+             free( builtin );
+         }
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -1104,13 +1104,13 @@
+     {
+         fill_builtin_image_info( module, image_info );
+         *ret_module = module;
+-        dlclose( handle );
++        unload_library( handle );
+         return STATUS_SUCCESS;
+     }
+ 
+     if (map_so_dll( nt, module ))
+     {
+-        dlclose( handle );
++        unload_library( handle );
+         return STATUS_NO_MEMORY;
+     }
+ 
+@@ -1118,13 +1118,13 @@
+     if (prefer_native && (image_info->dll_charact & IMAGE_DLLCHARACTERISTICS_PREFER_NATIVE))
+     {
+         TRACE( "%s has prefer-native flag, ignoring builtin\n", debugstr_a(so_name) );
+-        dlclose( handle );
++        unload_library( handle );
+         return STATUS_IMAGE_ALREADY_LOADED;
+     }
+ 
+     if (virtual_create_builtin_view( module, nt_name, image_info, handle ))
+     {
+-        dlclose( handle );
++        unload_library( handle );
+         return STATUS_NO_MEMORY;
+     }
+     *ret_module = module;

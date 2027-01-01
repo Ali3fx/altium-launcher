@@ -74,6 +74,7 @@ check "window hooks behave (patch 58)"          "HOOKS OK"              run hook
 check "hooked messages are cheap (patch 58)"    "1 hook of each kind    send +[0-9]\.[0-9] us" run hook_bench.exe
 check "Direct3D 9 keeps its speed after a window is destroyed (patch 53)" "LOST WINDOW OK" env E="$E" "$proj/env/d3d9_lost_window_test.sh"
 check "Starting a program while .NET collects does not freeze (patch 54)" "NO FREEZE OK" env E="$E" "$proj/env/fork_flush_test.sh" 15
+check "Freeing a DLL while .NET collects does not freeze (patch 60)" "NO UNLOAD FREEZE" env E="$E" "$proj/env/unload_flush_test.sh" 10
 check "focus leaves a destroyed hidden window (patch 33)" "DESTROY FOCUS OK" run destroy_focus_probe.exe
 check "display scaling switch"                  "^scale=1"              /bin/sh -c "'$E' display 1 >/dev/null; '$E' status"
 check "Mac shortcuts switch"                    "^shortcuts=mac"        /bin/sh -c "'$E' shortcuts mac >/dev/null; '$E' status"

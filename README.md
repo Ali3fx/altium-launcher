@@ -151,6 +151,8 @@ runs on an M3 MacBook Air with 8 GB of memory, less smoothly:
 | Altium freezing for good while it opened documents or started a helper program | patch 54 |
 | The Properties panel staying black or frozen on one early picture | patches 55, 56 |
 | Slow pinning and unpinning of panels (a server round trip for every hooked message) | patches 57, 58 |
+| Altium freezing for good when it unloaded a library | patch 60 |
+| Slow zooming far into dense schematics (labels out of sight were drawn in full) | patch 59 |
 | Command as Ctrl (optional), Command-Shift-Z as Redo | Settings › Use Mac shortcuts; patch 46 |
 | Home page and other web content | Altium's bundled Chromium instead of Edge WebView2 (patch 30) |
 | 3Dconnexion SpaceMouse | bridge from 3DxWare for macOS (`spacemouse/`) |
@@ -286,6 +288,12 @@ runner (Actions › Release build › Run workflow).
 | 52 | a view that moves without changing size keeps its OpenGL surface, and a frame lost to a change of size has the window repainted (a WPF panel left black and white after Altium docks it again); `WINE_MAC_GL_LOG=1` logs the Mac side of each OpenGL view |
 | 53 | wined3d: a context no longer points at a destroyed swap chain, and stays on the spare window once it had to fall back to it (every draw moved the OpenGL context to the spare window and back after WPF closed a panel's swap chain: Altium at 60 % of a core) |
 | 54 | ntdll: a fork and a flush of the write buffers take turns, and so do two flushes (under Rosetta they stop each other for good: Altium froze when it started a program while the .NET collector ran) |
+| 55 | winemac: an OpenGL view whose Direct3D device is gone is hidden when GDI draws over it (the Properties panel black or stuck on one early picture) |
+| 56 | winemac: the same for a view that got no frame after its window was resized |
+| 57 | win32u: a window operation looks only at the client surfaces it can concern |
+| 58 | win32u, server: a thread keeps its hook chains instead of asking the server three times for every hooked message |
+| 59 | d2d1: a text run that lies wholly outside the target or its clip is left out (every label of a schematic was drawn at full size at any zoom) |
+| 60 | ntdll: unloading a library and a flush of the write buffers take turns too (the same Rosetta fault as in patch 54) |
 
 ## Support
 

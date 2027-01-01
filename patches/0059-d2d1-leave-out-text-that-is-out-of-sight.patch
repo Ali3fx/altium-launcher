@@ -1,0 +1,104 @@
+Text outside the target or its clip is left out.
+
+Altium's schematic editor draws every label of the sheet at any zoom and leaves it to Direct2D to
+drop what is out of sight. Each label was still turned into a picture of its full size in device
+pixels. On a sheet of 862 labels at a deep zoom that is 300 MB for a frame, which also overflows
+the glyph run cache (96 MB), so the next frame did it all again: 7 pictures a second with a
+trackpad, text 129 of 140 ms.
+
+The area assumed for a run is the font's box at every pen position and half an em more on each
+side. probes/d2d_text_edge_probe.c compares the pixels.
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -1943,7 +1943,81 @@
+         IDWriteGlyphRunAnalysis_Release(analysis);
+     return drawn;
+ }
++
++/* TRUE if no pixel of the run can be inside the target and its clip. A program may draw a whole
++ * document at any zoom and leave it to Direct2D to drop what is out of sight, as Altium's
++ * schematic editor does; without this check every label costs its full picture in device pixels,
++ * which for a sheet of 860 labels at a deep zoom is 300 MB for each frame, more than the glyph
++ * cache holds. The area assumed for a run is the font's box around all its glyphs at every pen
++ * position, and half an em more on each side for hinting, simulated styles and fonts whose
++ * box is not quite right. In doubt the run is drawn. */
++static BOOL d2d_device_context_glyph_run_is_out_of_sight(const struct d2d_device_context *context,
++        D2D1_POINT_2F origin, const DWRITE_GLYPH_RUN *run)
++{
++    const D2D1_MATRIX_3X2_F *m = &context->drawing_state.transform;
++    float left, top, right, bottom, scale_x, scale_y, size, pen = 0.0f;
++    float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
++    DWRITE_FONT_METRICS1 metrics;
++    IDWriteFontFace1 *face;
++    D2D1_RECT_F box, sight;
++    D2D1_POINT_2F point;
++    unsigned int i;
++
++    if (!run->fontFace || !run->glyphCount || !run->glyphAdvances || run->isSideways)
++        return FALSE;
++    if (FAILED(IDWriteFontFace_QueryInterface(run->fontFace, &IID_IDWriteFontFace1, (void **)&face)))
++        return FALSE;
++    IDWriteFontFace1_GetMetrics(face, &metrics);
++    IDWriteFontFace1_Release(face);
++    if (!metrics.designUnitsPerEm || metrics.glyphBoxLeft >= metrics.glyphBoxRight
++            || metrics.glyphBoxBottom >= metrics.glyphBoxTop)
++        return FALSE;
+ 
++    for (i = 0; i < run->glyphCount; ++i)
++    {
++        float x, y = 0.0f;
++
++        /* Right to left the pen moves before the glyph, left to right after it. */
++        if (run->bidiLevel & 1) pen -= run->glyphAdvances[i];
++        x = pen;
++        if (run->glyphOffsets)
++        {
++            x += run->bidiLevel & 1 ? -run->glyphOffsets[i].advanceOffset : run->glyphOffsets[i].advanceOffset;
++            y -= run->glyphOffsets[i].ascenderOffset;
++        }
++        if (!(run->bidiLevel & 1)) pen += run->glyphAdvances[i];
++        min_x = min(min_x, x);
++        max_x = max(max_x, x);
++        min_y = min(min_y, y);
++        max_y = max(max_y, y);
++    }
++
++    size = run->fontEmSize / metrics.designUnitsPerEm;
++    left = origin.x + min_x + metrics.glyphBoxLeft * size - run->fontEmSize / 2.0f;
++    right = origin.x + max_x + metrics.glyphBoxRight * size + run->fontEmSize / 2.0f;
++    top = origin.y + min_y - metrics.glyphBoxTop * size - run->fontEmSize / 2.0f;
++    bottom = origin.y + max_y - metrics.glyphBoxBottom * size + run->fontEmSize / 2.0f;
++
++    d2d_point_transform(&point, m, left, top);
++    d2d_rect_set(&box, point.x, point.y, point.x, point.y);
++    d2d_point_transform(&point, m, right, top);
++    d2d_rect_expand(&box, &point);
++    d2d_point_transform(&point, m, left, bottom);
++    d2d_rect_expand(&box, &point);
++    d2d_point_transform(&point, m, right, bottom);
++    d2d_rect_expand(&box, &point);
++
++    scale_x = context->desc.dpiX / 96.0f;
++    scale_y = context->desc.dpiY / 96.0f;
++    d2d_rect_set(&sight, 0.0f, 0.0f, context->pixel_size.width, context->pixel_size.height);
++    if (context->clip_stack.count)
++        d2d_rect_intersect(&sight, &context->clip_stack.stack[context->clip_stack.count - 1]);
++
++    /* Two pixels for rounding. Written so that a position that is not a number is drawn. */
++    return box.right * scale_x < sight.left - 2.0f || box.left * scale_x > sight.right + 2.0f
++            || box.bottom * scale_y < sight.top - 2.0f || box.top * scale_y > sight.bottom + 2.0f;
++}
++
+ static void d2d_device_context_draw_glyph_run(struct d2d_device_context *context,
+         D2D1_POINT_2F baseline_origin, const DWRITE_GLYPH_RUN *glyph_run,
+         const DWRITE_GLYPH_RUN_DESCRIPTION *glyph_run_desc, ID2D1Brush *brush, DWRITE_MEASURING_MODE measuring_mode)
+@@ -2004,6 +2078,9 @@
+     if (FAILED(context->error.code))
+         return;
+ 
++    if (d2d_device_context_glyph_run_is_out_of_sight(context, baseline_origin, glyph_run))
++        return;
++
+     rendering_mode = DWRITE_RENDERING_MODE_DEFAULT;
+     switch (context->drawing_state.textAntialiasMode)
+     {
