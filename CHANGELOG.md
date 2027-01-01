@@ -2,7 +2,22 @@
 
 All notable changes to Altium Launcher. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.2.5] - 2027-01-01
+
+### Fixed
+
+- Altium could freeze for good when it unloaded a library while .NET was collecting memory
+  (found by Kelvin Tetteh Addo).
+
+### Changed
+
+- Zooming far into dense schematics is about three to five times faster.
+- Permissions you give Altium in macOS are kept across updates; macOS asks one last time after this one.
+
+### Updating
+
+From 1.2.x: **Altium Launcher › Check for Updates…**. From 1.1.x: quit Altium, download the
+DMG and replace the app in Applications once.
 
 ## [1.2.4] - 2026-12-30
 
