@@ -30,6 +30,12 @@ command -v gh >/dev/null || die "needs the GitHub CLI (gh)"
 [ "$("$here/update_key.sh" public)" = "$(/usr/bin/sed -n 's/.*static let updateKey = "\([A-Za-z0-9+\/=]*\)".*/\1/p' "$here/setup/Updates.swift")" ] ||
   die "the update key in the Keychain is not the one in setup/Updates.swift"
 
+# And the certificate that lets permissions survive an update, once there is one.
+if [ -s "$here/signing_certificate.txt" ]; then
+  [ "$("$here/signing_identity.sh" show)" = "$(/bin/cat "$here/signing_certificate.txt")" ] ||
+    die "the signing certificate in the Keychain is not the one in signing_certificate.txt"
+fi
+
 out="$BUILDROOT/release/$version"; /bin/rm -rf "$out"; mkdir -p "$out"
 dmg="$out/Altium-Launcher-$version.dmg"
 "$here/make_release.sh" $rebuild --dmg "$dmg"

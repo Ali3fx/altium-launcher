@@ -280,7 +280,7 @@ PLIST
 }
 
 do_app() {
-  local state tmp app x2 version
+  local state tmp app x2 version signed
   state="$(altium_app_state)"
   [ "$state" != foreign ] || die "Another app is already called Altium Designer: $ALTIUM_APP"
   [ -x "$LOADER" ] || die "Wine is missing from Altium Launcher: $LOADER"
@@ -288,7 +288,14 @@ do_app() {
   tmp="$(/usr/bin/mktemp -d "$(dirname "$ALTIUM_APP")/.altium-app.XXXXXX")" || die "Cannot write to $(dirname "$ALTIUM_APP")"
   app="$tmp/Altium Designer.app"
   /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  /bin/cp "$LOADER" "$app/Contents/MacOS/wine"
+  # macOS gives permissions to this program, by its signature. Altium Launcher's own copy was
+  # signed when it was built, with the same certificate in every version, so it is taken as it
+  # is; one without a certificate is signed here.
+  if /usr/bin/codesign -d -r- "$LAUNCHER_APP/Contents/MacOS/wine" 2>/dev/null | /usr/bin/grep -q 'certificate leaf'; then
+    /bin/cp "$LAUNCHER_APP/Contents/MacOS/wine" "$app/Contents/MacOS/wine"; signed=1
+  else
+    /bin/cp "$LOADER" "$app/Contents/MacOS/wine"; signed=""
+  fi
   printf '%s\n' "$LAUNCHER_APP" > "$app/Contents/Resources/launcher-app"
   loader_sum > "$app/Contents/Resources/launcher-loader"
   /bin/cat > "$app/Contents/MacOS/altium" <<'SCRIPT'
@@ -332,7 +339,7 @@ $(document_types)
 </plist>
 PLIST
   /usr/bin/plutil -lint "$app/Contents/Info.plist" >/dev/null || die "The Altium Designer app's Info.plist is malformed"
-  /usr/bin/codesign --force --sign - "$app/Contents/MacOS/wine" 2>/dev/null
+  [ -n "$signed" ] || /usr/bin/codesign --force --sign - "$app/Contents/MacOS/wine" 2>/dev/null
   /usr/bin/codesign --force --sign - "$app" 2>/dev/null || echo "note: could not sign the app (it still runs on this Mac)"
   if [ -d "$ALTIUM_APP" ]; then
     /bin/mv "$ALTIUM_APP" "$tmp/old.app" || die "Cannot replace $ALTIUM_APP"

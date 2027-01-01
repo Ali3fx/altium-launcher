@@ -139,11 +139,24 @@ cat > "$C/Info.plist" <<PLIST
 PLIST
 plutil -lint "$C/Info.plist" >/dev/null
 
-# --- signature (ad hoc: enough to run locally; not notarised) -------------------------
-for f in AltiumLauncher spacemouse-bridge wine; do
-  if [ -f "$C/MacOS/$f" ]; then codesign --force --sign - "$C/MacOS/$f" 2>/dev/null || true; fi
+# --- signature (not notarised) ----------------------------------------------------------
+# With our own certificate if this Mac has it (signing_identity.sh), so that permissions survive
+# updates; else ad hoc, which is enough to run. "wine" gets the Altium Designer app's identifier:
+# engine.sh copies it into that app as it is, and it is the program macOS asks permissions for.
+identity="$("$here/signing_identity.sh" show 2>/dev/null || true)"
+sign() {
+  codesign --force --sign "${identity:--}" ${identity:+--timestamp=none} \
+    ${ALTIUM_SIGN_KEYCHAIN:+--keychain "$ALTIUM_SIGN_KEYCHAIN"} "$@" 2>/dev/null
+}
+# The helpers first: signing the app seals them, and signs AltiumLauncher, its main program.
+for f in spacemouse-bridge wine; do
+  [ -f "$C/MacOS/$f" ] || continue
+  case "$f" in wine) id=altium ;; *) id=spacemouse ;; esac
+  sign --identifier "io.github.ali3fx.altium-launcher.$id" "$C/MacOS/$f" || [ -z "$identity" ] || { echo "signing $f failed" >&2; exit 1; }
 done
-codesign --force --sign - "$app" 2>/dev/null || echo "note: ad-hoc signing of the bundle failed (the app still runs locally)"
+sign "$app" || { [ -z "$identity" ] || { echo "signing the app failed" >&2; exit 1; }
+  echo "note: ad-hoc signing of the bundle failed (the app still runs locally)"; }
+echo "signed: ${identity:-ad hoc}"
 echo "built: $app  ($(du -sh "$app" | cut -f1))"
 
 if [ -n "$dmg" ]; then

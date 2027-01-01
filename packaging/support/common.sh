@@ -31,8 +31,9 @@ altium_app_dir() {
 ALTIUM_APP="$(altium_app_dir)/Altium Designer.app"
 # Checksum of Altium Launcher's loader; the app records it, because signing changes the app's copy.
 # The number after it is the layout of the Altium Designer app: raising it remakes older ones
-# (2: document types, so Altium's files open from the Finder).
-ALTIUM_APP_FORMAT=2
+# (2: document types, so Altium's files open from the Finder; 3: Wine's loader with the
+# signature it got when Altium Launcher was built).
+ALTIUM_APP_FORMAT=3
 loader_sum() { /usr/bin/cksum < "$LOADER" 2>/dev/null | /usr/bin/awk -v f="$ALTIUM_APP_FORMAT" '{print $1 "-" $2 "-" f}'; }
 # Is the app at $1 made from this Altium Launcher's Wine?
 altium_app_matches() { [ "$(/bin/cat "$1/Contents/Resources/launcher-loader" 2>/dev/null)" = "$(loader_sum)" ]; }
